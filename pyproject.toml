@@ -1,0 +1,18 @@
+[project]
+name = "rlnew"
+version = "0.1.0"
+description = "Double Deep Q-Network Reinforcement Learning Implementation"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=1.24.0",
+    "matplotlib>=3.7.0",
+    "seaborn>=0.12.0",
+    "gym>=0.26.0",
+    "gymnasium>=0.29.0",
+    "scipy>=1.11.0",
+    "tqdm>=4.65.0",
+    "argparse",
+    "tensorflow[and-cuda]>=2.19.0",
+    "pygame>=2.5.0",
+]
