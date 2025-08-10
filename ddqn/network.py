@@ -286,30 +286,30 @@ class Network:
             targets = targets.astype(np.float32)
         
         # Use a simpler approach that works with all TensorFlow versions
-        # try:
-        #     # Try using the compiled model's train_on_batch first
-        #     history = self.model.fit(states, targets, batch_size=len(states), 
-        #                            epochs=1, verbose=0, shuffle=False)
-        #     loss = history.history['loss'][0]
-        # except Exception:
+        try:
+            # Try using the compiled model's train_on_batch first
+            history = self.model.fit(states, targets, batch_size=len(states), 
+                                   epochs=1, verbose=0, shuffle=False)
+            loss = history.history['loss'][0]
+        except Exception:
         
-        # Fallback to manual training step
-        with self.strategy.scope():
-            @tf.function
-            def train_step(x, y):
-                with tf.GradientTape() as tape:
-                    predictions = self.model(x, training=True)
-                    loss = tf.reduce_mean(tf.square(y - predictions))
+            # Fallback to manual training step
+            with self.strategy.scope():
+                @tf.function
+                def train_step(x, y):
+                    with tf.GradientTape() as tape:
+                        predictions = self.model(x, training=True)
+                        loss = tf.reduce_mean(tf.square(y - predictions))
+                    
+                    gradients = tape.gradient(loss, self.model.trainable_variables)
+                    self.model.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
+                    return loss
                 
-                gradients = tape.gradient(loss, self.model.trainable_variables)
-                self.model.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
-                return loss
-            
-            loss = train_step(states, targets)
-            
-            # Convert to float
-            if isinstance(loss, tf.Tensor):
-                loss = float(loss.numpy())
+                loss = train_step(states, targets)
+                
+                # Convert to float
+                if isinstance(loss, tf.Tensor):
+                    loss = float(loss.numpy())
         
         return loss
     

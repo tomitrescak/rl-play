@@ -28,6 +28,9 @@ import sys
 from collections import deque
 import time
 
+# Import replay buffer from main framework
+from ddqn.replay import ReplayBuffer
+
 # Suppress TensorFlow warnings for cleaner output
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -391,65 +394,6 @@ class SimpleGridWorld:
         pygame.quit()
 
 
-class SimpleReplayBuffer:
-    """
-    Experience Replay Buffer for storing and sampling past experiences.
-    
-    This is a key component of DQN that helps break correlation between
-    consecutive experiences and improves learning stability.
-    """
-    
-    def __init__(self, capacity=10000):
-        """
-        Initialize replay buffer.
-        
-        Args:
-            capacity (int): Maximum number of experiences to store
-        """
-        self.buffer = deque(maxlen=capacity)
-        self.capacity = capacity
-        print(f"🧠 Replay Buffer created with capacity: {capacity}")
-    
-    def add(self, state, action, reward, next_state, done):
-        """
-        Add an experience to the buffer.
-        
-        Args:
-            state: Current state
-            action: Action taken
-            reward: Reward received
-            next_state: Next state observed
-            done: Whether episode ended
-        """
-        experience = (state, action, reward, next_state, done)
-        self.buffer.append(experience)
-    
-    def sample(self, batch_size):
-        """
-        Sample a random batch of experiences.
-        
-        Args:
-            batch_size (int): Number of experiences to sample
-            
-        Returns:
-            tuple: (states, actions, rewards, next_states, dones)
-        """
-        # Randomly sample experiences
-        batch = random.sample(self.buffer, batch_size)
-        
-        # Separate the components
-        states = np.array([exp[0] for exp in batch])
-        actions = np.array([exp[1] for exp in batch])
-        rewards = np.array([exp[2] for exp in batch])
-        next_states = np.array([exp[3] for exp in batch])
-        dones = np.array([exp[4] for exp in batch])
-        
-        return states, actions, rewards, next_states, dones
-    
-    def __len__(self):
-        """Return current size of buffer."""
-        return len(self.buffer)
-
 
 class SimpleDQNNetwork:
     """
@@ -630,12 +574,13 @@ class SimpleDDQNAgent:
         self.target_network.copy_weights_from(self.main_network)
         
         # Experience replay buffer (smaller capacity for simple environment)
-        self.replay_buffer = SimpleReplayBuffer(capacity=2000)
+        self.replay_buffer = ReplayBuffer(capacity=2000, prioritized=True)
         
         print("🤖 DDQN Agent created!")
         print(f"🎲 Initial epsilon: {self.epsilon}")
         print(f"🎯 Gamma (discount): {self.gamma}")
         print(f"📦 Batch size: {self.batch_size}")
+        print(f"🧠 Replay Buffer: capacity={self.replay_buffer.capacity}, prioritized={self.replay_buffer.prioritized}")
         print(f"🔧 Tau (soft update): {self.tau}")
         print(f"🔄 Target update frequency: {self.target_update_freq}")
         print(f"⚡ Train frequency: every {self.train_frequency} steps")
@@ -693,7 +638,7 @@ class SimpleDDQNAgent:
         7. Soft update target network using tau parameter
         """
         # Don't train if we don't have enough experiences
-        if len(self.replay_buffer) < self.batch_size:
+        if not self.replay_buffer.is_ready(self.batch_size):
             return None
         
         # Increment step counter
@@ -704,7 +649,10 @@ class SimpleDDQNAgent:
             return None
         
         # Sample batch from replay buffer
-        states, actions, rewards, next_states, dones = self.replay_buffer.sample(self.batch_size)
+        sample_result = self.replay_buffer.sample(self.batch_size)
+        states, actions, rewards, next_states, dones, weights, indices = sample_result
+        
+        # Note: For non-prioritized replay, weights and indices are None
         
         # Get current Q-values from main network
         current_q_values = self.main_network.predict(states)
