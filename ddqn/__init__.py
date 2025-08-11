@@ -8,7 +8,7 @@ Classes:
     Environment: Abstract base class for RL environments
     Network: Neural network implementation with multiple architectures
     ReplayBuffer: Experience replay buffer with prioritized sampling
-    DDQNAlgorithm: Main DDQN algorithm implementation
+    SimpleDDQNAgent: Main DDQN agent implementation
     TrainingRoutine: Training loop and management
     Visualization: Comprehensive plotting and analysis tools
 """
@@ -16,6 +16,7 @@ Classes:
 from .environment import Environment
 from .network import Network
 from .replay import ReplayBuffer, Experience
+from .agent import SimpleDDQNAgent
 # from .training import TrainingRoutine
 # from .visualization import Visualization
 
@@ -27,7 +28,7 @@ __all__ = [
     "Network", 
     "ReplayBuffer",
     "Experience",
-    "DDQNAlgorithm",
+    "SimpleDDQNAgent",
     "TrainingRoutine",
     "Visualization"
 ]

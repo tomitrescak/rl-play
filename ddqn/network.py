@@ -101,35 +101,22 @@ class Network:
         if GPU_AVAILABLE:
             # Suppress TensorFlow warnings
             tf.get_logger().setLevel('ERROR')
-            
-            # Configure GPU memory growth to prevent warnings
-            gpus = tf.config.experimental.list_physical_devices('GPU')
-            if gpus:
-                for gpu in gpus:
-                    tf.config.experimental.set_memory_growth(gpu, True)
         
-        # Set device strategy
-        if self.use_gpu:
-            # Use GPU with strategy for multi-GPU support
-            if len(tf.config.experimental.list_physical_devices('GPU')) > 1:
-                self.strategy = tf.distribute.MirroredStrategy()
-                print(f"Using MirroredStrategy with {self.strategy.num_replicas_in_sync} GPUs")
-            else:
-                self.strategy = tf.distribute.OneDeviceStrategy("/gpu:0")
-                print("Using single GPU strategy")
+        # Use a simpler device strategy to avoid complications
+        if self.use_gpu and GPU_AVAILABLE:
+            # Use a simple GPU device approach instead of complex strategies
+            device_name = "/gpu:0"
+            print("Using GPU for neural network")
         else:
-            self.strategy = tf.distribute.OneDeviceStrategy("/cpu:0")
-            print("Using CPU strategy")
+            device_name = "/cpu:0"
+            print("Using CPU for neural network")
         
-        # Build the network within strategy scope
-        with self.strategy.scope():
+        # Build the network on the specified device
+        with tf.device(device_name):
             self.model = self._build_network()
             
             # Compile the model
             optimizer = keras.optimizers.Adam(learning_rate=learning_rate)
-            
-            # For now, keep it simple without loss scaling to avoid compatibility issues
-            # TODO: Re-enable mixed precision optimization after ensuring compatibility
             
             self.model.compile(
                 optimizer=optimizer,
@@ -270,13 +257,12 @@ class Network:
         if states.dtype != np.float32:
             states = states.astype(np.float32)
         
-        with self.strategy.scope():
-            # Use direct model call for better compatibility
-            predictions = self.model(states, training=False)
-            
-            # Convert to numpy if needed
-            if isinstance(predictions, tf.Tensor):
-                predictions = predictions.numpy()
+        # Use direct model call for better compatibility
+        predictions = self.model(states, training=False)
+        
+        # Convert to numpy if needed
+        if isinstance(predictions, tf.Tensor):
+            predictions = predictions.numpy()
         
         # Convert back to float32 if using mixed precision
         if self.use_gpu and GPU_AVAILABLE:
@@ -301,31 +287,24 @@ class Network:
         if targets.dtype != np.float32:
             targets = targets.astype(np.float32)
         
-        # Use a simpler approach that works with all TensorFlow versions
+        # Use a simpler, more stable approach to avoid TensorFlow cancellation warnings
         try:
-            # Try using the compiled model's train_on_batch first
+            # Use model.fit for more stable training
             history = self.model.fit(states, targets, batch_size=len(states), 
                                    epochs=1, verbose=0, shuffle=False)
             loss = history.history['loss'][0]
-        except Exception:
-        
-            # Fallback to manual training step
-            with self.strategy.scope():
-                @tf.function
-                def train_step(x, y):
-                    with tf.GradientTape() as tape:
-                        predictions = self.model(x, training=True)
-                        loss = tf.reduce_mean(tf.square(y - predictions))
-                    
-                    gradients = tape.gradient(loss, self.model.trainable_variables)
-                    self.model.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
-                    return loss
-                
-                loss = train_step(states, targets)
-                
-                # Convert to float
-                if isinstance(loss, tf.Tensor):
-                    loss = float(loss.numpy())
+        except Exception as e:
+            # Simpler fallback without @tf.function decorator
+            with tf.GradientTape() as tape:
+                predictions = self.model(states, training=True)
+                loss = tf.reduce_mean(tf.square(targets - predictions))
+            
+            gradients = tape.gradient(loss, self.model.trainable_variables)
+            self.model.optimizer.apply_gradients(zip(gradients, self.model.trainable_variables))
+            
+            # Convert to float
+            if isinstance(loss, tf.Tensor):
+                loss = float(loss.numpy())
         
         return loss
     
@@ -369,8 +348,7 @@ class Network:
         if not filepath.endswith(('.keras', '.h5')):
             filepath = filepath + '.keras'
         
-        with self.strategy.scope():
-            self.model.save(filepath)
+        self.model.save(filepath)
     
     def load(self, filepath: str):
         """Load the model from file with custom object handling."""
@@ -379,19 +357,17 @@ class Network:
             filepath = filepath + '.keras'
         
         try:
-            with self.strategy.scope():
-                # Try loading with custom objects for our custom layers
-                custom_objects = {
-                    'DuelingAdvantageNormalization': DuelingAdvantageNormalization,
-                    'tf': tf,  # Make tf available for any Lambda functions
-                }
-                self.model = keras.models.load_model(filepath, custom_objects=custom_objects)
-                print(f"Model loaded successfully from {filepath}")
+            # Try loading with custom objects for our custom layers
+            custom_objects = {
+                'DuelingAdvantageNormalization': DuelingAdvantageNormalization,
+                'tf': tf,  # Make tf available for any Lambda functions
+            }
+            self.model = keras.models.load_model(filepath, custom_objects=custom_objects)
+            print(f"Model loaded successfully from {filepath}")
         except Exception as e:
             # If that fails, try loading without custom objects (for newer models)
             try:
-                with self.strategy.scope():
-                    self.model = keras.models.load_model(filepath)
+                self.model = keras.models.load_model(filepath)
                 print(f"Model loaded successfully from {filepath} (no custom objects needed)")
             except Exception as e2:
                 print(f"Failed to load model from {filepath}")
@@ -408,7 +384,7 @@ class Network:
         info = {
             'using_gpu': self.use_gpu,
             'gpu_available': GPU_AVAILABLE,
-            'strategy': type(self.strategy).__name__,
+            'device': 'GPU' if self.use_gpu else 'CPU',
             'mixed_precision': tf.keras.mixed_precision.global_policy().name if GPU_AVAILABLE else 'float32'
         }
         

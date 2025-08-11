@@ -54,11 +54,8 @@ import traceback
 import copy
 from typing import Dict, Any, List, Optional, Tuple
 
-# Import replay buffer from main framework
-from ddqn.replay import ReplayBuffer
-
-# Import shared Network class
-from ddqn.network import Network
+# Import DDQN components
+from ddqn import SimpleDDQNAgent, Network
 
 # Import SimpleGridWorld environment
 from environments.simple_grid_world import SimpleGridWorld
@@ -68,11 +65,25 @@ from visualization.live_visualizer import LiveTrainingVisualizer
 
 # Suppress TensorFlow warnings for cleaner output
 import os
+
+from visualization.static_visualizer import visualize_loaded_model
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
+# Additional TensorFlow configuration to reduce warnings
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+tf.get_logger().setLevel('ERROR')
+
+# Configure TensorFlow for cleaner execution
+tf.config.experimental.enable_tensor_float_32_execution(False)  # Disable TF32 for reproducibility
+# Enable eager execution to avoid graph mode complications
+tf.config.run_functions_eagerly(True)
 
 # Simple GPU configuration for faster training
 def configure_simple_gpu():
     """Configure GPU for optimal performance in simple learning scenarios."""
+    # Set TensorFlow threading for better performance
+    tf.config.threading.set_inter_op_parallelism_threads(0)
+    tf.config.threading.set_intra_op_parallelism_threads(0)
+    
     gpus = tf.config.experimental.list_physical_devices('GPU')
     if gpus:
         try:
@@ -82,10 +93,15 @@ def configure_simple_gpu():
             
             # Set GPU as preferred device
             tf.config.experimental.set_visible_devices(gpus[0], 'GPU')
+            
+            # Disable XLA JIT compilation to reduce warnings
+            tf.config.optimizer.set_jit(False)
+            
             print(f"🚀 GPU configured: {gpus[0].name}")
             return True
         except RuntimeError as e:
             print(f"⚠️  GPU configuration failed: {e}")
+        print("👾 GPU detected")
     else:
         print("💻 No GPU detected, using CPU")
     return False
@@ -93,258 +109,6 @@ def configure_simple_gpu():
 # Configure GPU at startup
 GPU_ENABLED = configure_simple_gpu()
 
-
-class SimpleDDQNAgent:
-    """
-    Double Deep Q-Network Agent with Local Observability.
-    
-    This agent uses two neural networks:
-    1. Main network (online network): Used for action selection and training
-    2. Target network: Used for computing target Q-values (updated with soft updates using tau)
-    
-    The agent operates with partial observability - it only perceives its immediate
-    8-cell neighborhood (3x3 grid) including obstacle and goal information. This
-    creates a more realistic scenario where the agent must learn to navigate
-    based on limited local information.
-    
-    The Double DQN technique reduces overestimation bias by using the main network
-    to select actions and the target network to evaluate them.
-    
-    Tau (τ) is used for soft target network updates, providing smoother learning
-    compared to hard periodic updates. Each training step, the target network
-    weights are updated as: target = (1 - τ) * target + τ * main
-    
-    Training frequency controls how often the network actually trains - training
-    happens only every N steps to speed up learning and reduce computational cost.
-    """
-    
-    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment=None):
-        """
-        Initialize the DDQN agent.
-        
-        Args:
-            state_size (int): Size of the state space
-            action_size (int): Number of possible actions
-            learning_rate (float): Learning rate for neural networks
-            grid_size (int): Size of the grid world (for boundary checking)
-            environment (Environment, optional): Reference to the environment for action validation
-        """
-        self.state_size = state_size
-        self.action_size = action_size
-        self.grid_size = grid_size
-        self.environment = environment
-        
-        # Hyperparameters
-        self.epsilon = 1.0          # Exploration rate (start with full exploration)
-        self.epsilon_min = 0.01     # Minimum exploration rate
-        self.epsilon_decay = 0.995   # More aggressive decay since it only happens on success
-        self.gamma = 0.95          # Discount factor for future rewards
-        self.batch_size = 32       # Smaller batch size for simple environment
-        self.target_update_freq = 100  # Less frequent target updates for stability
-        self.tau = 0.001           # Soft update parameter for target network (τ)
-        self.train_frequency = 3   # Train every N steps to speed up learning
-        self.l2_regularization = 0.01  # Optional L2 regularization coefficient
-        
-        # Training tracking
-        self.training_step = 0
-        self.step_count = 0        # Count all environment steps
-        
-        # Neural networks - using shared Network class with dense dueling architecture
-        self.main_network = Network(
-            input_shape=(state_size,),
-            output_size=action_size,
-            hidden_layers=[128, 64],  # Larger networks for better learning
-            learning_rate=learning_rate,
-            network_type='dense',
-            dueling=True,
-            use_gpu=GPU_ENABLED
-        )
-        self.target_network = Network(
-            input_shape=(state_size,),
-            output_size=action_size,
-            hidden_layers=[128, 64],  # Same architecture for target network
-            learning_rate=learning_rate,
-            network_type='dense',
-            dueling=True,
-            use_gpu=GPU_ENABLED
-        )
-
-        if self.l2_regularization > 0:
-            self._add_l2_regularization(self.l2_regularization)
-        
-        # Initialize target network with same weights as main network
-        self.target_network.hard_update(self.main_network)
-        
-        # Experience replay buffer (smaller capacity for simple environment)
-        self.replay_buffer = ReplayBuffer(capacity=2000, prioritized=True)
-        
-        print("🤖 DDQN Agent created!")
-        print(f"🎲 Initial epsilon: {self.epsilon}")
-        print(f"🎯 Gamma (discount): {self.gamma}")
-        print(f"📦 Batch size: {self.batch_size}")
-        print(f"🧠 Replay Buffer: capacity={self.replay_buffer.capacity}, prioritized={self.replay_buffer.prioritized}")
-        print(f"🔧 Tau (soft update): {self.tau}")
-        print(f"🔄 Target update frequency: {self.target_update_freq}")
-        print(f"⚡ Train frequency: every {self.train_frequency} steps")
-        print(f"⚖️ L2 Regularization: {'Enabled' if self.l2_regularization > 0 else 'Disabled'}")
-        print("Input shape:", (state_size,))
-        print("Output shape:", action_size)
-
-    def _add_l2_regularization(self, l2_coeff: float):
-        """Add L2 regularization to the networks."""
-        for layer in self.main_network.model.layers:
-            if hasattr(layer, 'kernel_regularizer'):
-                layer.kernel_regularizer = tf.keras.regularizers.l2(l2_coeff)
-        
-        for layer in self.target_network.model.layers:
-            if hasattr(layer, 'kernel_regularizer'):
-                layer.kernel_regularizer = tf.keras.regularizers.l2(l2_coeff)
-    
-    
-    def act(self, state, training=True):
-        """
-        Choose an action using epsilon-greedy policy with boundary-aware action selection.
-        
-        Uses the environment's valid action methods to ensure boundary compliance.
-        
-        Args:
-            state: Current state observation [agentX, agentY, goalX, goalY, 8 surrounding obs]
-            training (bool): Whether in training mode (affects exploration)
-            
-        Returns:
-            Selected action (boundary-aware)
-        """
-        # Get valid actions from environment if available
-        if self.environment is not None:
-            agent_pos = self.environment.extract_agent_position_from_state(state)
-            valid_actions = self.environment.get_valid_actions(agent_pos)
-        else:
-            # Fallback: use all actions if environment not available
-            valid_actions = list(range(self.action_size))
-        
-        # Epsilon-greedy action selection from valid actions only
-        if training and random.random() < self.epsilon:
-            # Explore: choose random valid action
-            action = random.choice(valid_actions)
-        else:
-            # Exploit: choose valid action with highest Q-value
-            # Ensure state has batch dimension for network prediction
-            if len(state.shape) == 1:
-                state_batch = state.reshape(1, -1)
-            else:
-                state_batch = state
-            q_values = self.main_network.predict(state_batch)
-            
-            # Mask invalid actions by setting their Q-values to very low values
-            masked_q_values = q_values[0].copy()
-            for i in range(self.action_size):
-                if i not in valid_actions:
-                    masked_q_values[i] = -np.inf
-            
-            action = np.argmax(masked_q_values)
-        
-        return action
-    
-    def remember(self, state, action, reward, next_state, done):
-        """
-        Store experience in replay buffer.
-        
-        Args:
-            state: Current state
-            action: Action taken
-            reward: Reward received
-            next_state: Next state
-            done: Whether episode ended
-        """
-        self.replay_buffer.add(state, action, reward, next_state, done)
-    
-    def replay(self):
-        """
-        Train the agent using experiences from the replay buffer.
-        
-        This implements the Double DQN learning algorithm with soft target updates:
-        1. Check if enough experiences and if it's time to train (every N steps)
-        2. Sample random batch from replay buffer
-        3. Use main network to select actions for next states
-        4. Use target network to evaluate selected actions
-        5. Compute target Q-values using Bellman equation
-        6. Train main network to predict target Q-values
-        7. Soft update target network using tau parameter
-        """
-        # Don't train if we don't have enough experiences
-        if not self.replay_buffer.is_ready(self.batch_size):
-            return None
-        
-        # Increment step counter
-        self.step_count += 1
-        
-        # Only train every N steps for faster learning
-        if self.step_count % self.train_frequency != 0:
-            return None
-        
-        # Sample batch from replay buffer
-        sample_result = self.replay_buffer.sample(self.batch_size)
-        states, actions, rewards, next_states, dones, weights, indices = sample_result
-        
-        # Note: For non-prioritized replay, weights and indices are None
-        
-        # Get current Q-values from main network
-        current_q_values = self.main_network.predict(states)
-        
-        # Double DQN: Use main network to select actions, target network to evaluate
-        next_q_values_main = self.main_network.predict(next_states)  # Action selection
-        next_q_values_target = self.target_network.predict(next_states)  # Action evaluation
-        
-        # Compute target Q-values
-        targets = current_q_values.copy()
-        
-        for i in range(self.batch_size):
-            if dones[i]:
-                # If episode ended, target is just the reward
-                target = rewards[i]
-            else:
-                # Double DQN target calculation
-                # Select action using main network
-                best_action = np.argmax(next_q_values_main[i])
-                # Evaluate action using target network
-                target = rewards[i] + self.gamma * next_q_values_target[i][best_action]
-            
-            # Update target for the action that was taken
-            targets[i][actions[i]] = target
-        
-        # Train the main network
-        loss = self.main_network.train_on_batch(states, targets)
-        
-        # Soft update target network every training step with tau
-        self.target_network.soft_update(self.main_network, self.tau)
-        
-        # Also do periodic hard updates for stability (optional, but can help)
-        self.training_step += 1
-        if self.training_step % self.target_update_freq == 0:
-            print(f"🔄 Hard target network update at step {self.training_step} (soft updates happen every step with τ={self.tau})")
-            self.target_network.hard_update(self.main_network)
-        
-        # Note: Epsilon decay now only happens when reaching the goal
-        
-        return loss
-    
-    def update_epsilon_on_success(self):
-        """
-        Update epsilon only when the agent successfully reaches the goal.
-        This ensures exploration is only reduced when the agent demonstrates learning.
-        """
-        if self.epsilon > self.epsilon_min:
-            self.epsilon *= self.epsilon_decay
-
-    def save_model(self, filepath: str):
-        """Save the trained model."""
-        self.main_network.save(f"{filepath}_main")
-        self.target_network.save(f"{filepath}_target")
-    
-    def load_model(self, filepath: str):
-        """Load a trained model."""
-        self.main_network.load(f"{filepath}_main")
-        self.target_network.load(f"{filepath}_target")
 
 def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=True, enable_live_plots=True, 
                      save_frequency=50, save_name="ddqn_model"):
@@ -379,7 +143,8 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
         action_size=4, 
         learning_rate=0.003, 
         grid_size=env.size,
-        environment=env
+        environment=env,
+        use_gpu=GPU_ENABLED
     )
     
     # Training tracking
@@ -553,8 +318,6 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     
     return agent, scores, losses
 
-    
-
 
 
 def show_device_info():
@@ -569,96 +332,6 @@ def show_device_info():
             details = tf.config.experimental.get_device_details(gpu)
             name = details.get('device_name', 'Unknown GPU')
             print(f"   GPU {i}: {name}")
-
-
-def visualize_loaded_model(model_path):
-    """
-    Load a trained model and run visualization-only demonstration.
-    
-    Args:
-        model_path (str): Path to the trained model file
-    """
-    print(f"🎮 Loading model from: {model_path}")
-
-
-    keras.config.enable_unsafe_deserialization()
-    
-    # Initialize environment
-    env = SimpleGridWorld(size=10, num_obstacles=10)
-    
-    # Create agent with same configuration as training
-    agent = SimpleDDQNAgent(
-        state_size=12, 
-        action_size=4, 
-        learning_rate=0.003, 
-        grid_size=env.size,
-        environment=env
-    )
-    
-    # Load the model
-    try:
-        agent.load_model(model_path)
-        print("✅ Model loaded successfully!")
-    except Exception as e:
-        print(f"❌ Error loading model: {e}")
-        if "Lambda" in str(e) and "output_shape" in str(e):
-            print("🔧 This appears to be a model saved before the Lambda layer fix.")
-            print("💡 To fix this:")
-            print("   1. Retrain and save a new model with the current code")
-            print("   2. The current network uses custom layers that are compatible with loading")
-            print("   3. Or, try training a new model with: python simple_ddqn_learning.py --episodes 200")
-        elif "No such file" in str(e) or "cannot find" in str(e).lower():
-            print("📁 Make sure the model file exists and the path is correct.")
-            print("💡 Check that both '_main.keras' and '_target.keras' files exist.")
-        else:
-            print("🔍 Make sure the model file exists and was saved correctly.")
-            print(f"🗂️  Looking for files: {model_path}_main.keras and {model_path}_target.keras")
-        return
-    
-    # Create visualizer and run demonstration
-    visualizer = LiveTrainingVisualizer(
-        num_graphs=4, 
-        grid_size=env.size
-    )
-    
-    print("🎬 Starting visualization of loaded model...")
-    print("📊 The visualizer will show the trained agent in action")
-    print("🎯 Close the window or press Ctrl+C to exit.")
-    
-    try:
-        # Create dummy training data for the visualizer
-        dummy_training_data = {
-            'scores': [10.0],  # Dummy score to show the agent is trained
-            'losses': [0.1],   # Dummy loss
-            'epsilon': [0.01], # Low epsilon indicates trained agent
-            'steps': [10]      # Dummy step count
-        }
-        
-        # Run synchronous demonstration (blocks until window is closed)
-        while True:
-            visualizer.run_sync_demo(
-                env,
-                agent=agent,
-                training_data=dummy_training_data,
-                episode_num="final",
-                max_steps=100
-            )
-            time.sleep(1)  # Small delay to prevent busy-waiting
-        
-        print("✅ Visualization completed!")
-        
-    except KeyboardInterrupt:
-        print("\n⏹️ Visualization stopped by user.")
-    except Exception as e:
-        print(f"❌ Error during visualization: {e}")
-        print("This might be due to pygame or display issues.")
-    finally:
-        try:
-            env.close()
-            visualizer.close()
-        except Exception:
-            pass
-        print("🎬 Visualization session ended.")
 
 
 def main():
@@ -689,6 +362,9 @@ def main():
     
     args = parser.parse_args()
     
+    # Show device information
+    show_device_info()
+
     # Check if we should load a model and only visualize
     if args.load_model:
         visualize_loaded_model(args.load_model)
