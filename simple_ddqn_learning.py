@@ -69,13 +69,13 @@ class SimpleGridWorld:
     There are obstacles (X) that end the episode with negative reward.
     Obstacles are randomly positioned at the start of each episode.
     
-    State Representation (Local Observations):
-    The agent only perceives its immediate 3x3 neighborhood:
-    1. Local obstacle grid: 1.0 at obstacle positions in 3x3 area, 0.0 elsewhere
-    2. Local goal grid: 1.0 if goal is visible in 3x3 area, 0.0 elsewhere
-    3. Agent is implicitly at center (1,1) of the local view
-    4. Boundaries are treated as obstacles in the local view
-    Total state size: 9 (obstacles) + 9 (goal) = 18
+    State Representation (Position + Local Observations + Visit History):
+    1. Agent position: [agentX, agentY] (2 elements)
+    2. Goal position: [goalX, goalY] (2 elements)  
+    3. 8 surrounding observations (excluding center where agent is):
+       - -1.0 if there is an obstacle or boundary
+       - N (0, 1, 2, ...) representing visit count for that position
+    Total state size: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs) = 12
     
     Actions: 0=Up, 1=Right, 2=Down, 3=Left
     
@@ -84,6 +84,7 @@ class SimpleGridWorld:
     - -5.0 for hitting an obstacle  
     - -1.0 for hitting boundary
     - -0.01 for each step (to encourage efficiency)
+    - -0.1 * visit_count for revisiting previously visited positions
     - +0.0 to +0.4 based on proximity to goal (closer = higher reward)
       * Calculated as: (max_distance - current_distance) / max_distance * 0.4
       * At goal position: +0.4, at furthest corner: +0.0
@@ -102,6 +103,10 @@ class SimpleGridWorld:
         # Current state
         self.current_pos = self.start_pos
         self.done = False
+        
+        # Visit tracking for reward shaping
+        self.visit_count = {}  # Dictionary to track visit counts for each position
+        self.visit_count[self.start_pos] = 1  # Start position is visited once
         
         # Pygame setup for visualization
         pygame.init()
@@ -165,6 +170,9 @@ class SimpleGridWorld:
         self.done = False
         # Generate new random obstacles for this episode
         self.obstacles = self._generate_random_obstacles()
+        # Reset visit tracking
+        self.visit_count = {}
+        self.visit_count[self.start_pos] = 1  # Start position is visited once
         # print(f"🔄 Episode reset! New obstacles: {self.obstacles}")
         return self._get_state()
     
@@ -208,6 +216,15 @@ class SimpleGridWorld:
             self.current_pos = new_pos
             new_distance = manhattan_distance(new_pos, self.goal_pos)
             
+            # Update visit count for the new position
+            if new_pos not in self.visit_count:
+                self.visit_count[new_pos] = 0       
+
+            # Visit penalty: penalize revisiting locations
+            visit_penalty = -0.1 * (self.visit_count[new_pos] ** 2)  # No penalty for first visit
+
+            self.visit_count[new_pos] += 1
+            
             # Distance-based reward: higher reward for being closer to goal
             # Maximum distance in 5x5 grid is 8 (from (0,0) to (4,4))
             max_distance = (self.size - 1) + (self.size - 1)  # 8 for 5x5 grid
@@ -216,7 +233,7 @@ class SimpleGridWorld:
             # Scale from 0 to 1, where 1 is at goal, 0 is furthest away
             distance_reward = (max_distance - new_distance) / max_distance * 0.4
             if new_distance > prev_distance:
-                distance_reward = -1  # Small penalty for moving away from goal
+                distance_reward = -0.05  # Small penalty for moving away from goal
             
             # Calculate main reward based on new position
             if new_pos == self.goal_pos:
@@ -230,59 +247,60 @@ class SimpleGridWorld:
             else:
                 reward = -0.01  # Small penalty to encourage efficiency
             
-            # Add distance reward to main reward
-            reward += distance_reward
+            # Add distance reward and visit penalty to main reward
+            reward += distance_reward + visit_penalty
         
         return self._get_state(), reward, self.done, {}
     
     def _get_state(self):
         """
-        Convert local environment to state representation (partial observability).
+        Convert environment to state representation with position and visit history.
         
-        Agent only perceives its immediate 8-cell neighborhood:
-        - Local obstacle view (3x3 grid around agent)
-        - Local goal information (only if goal is in the 3x3 area)
-        - Agent is always at center of local view
+        State format: [agentX, agentY, goalX, goalY, 8 surrounding observations]
+        - Agent and goal positions are normalized to [0, 1] range
+        - 8 surrounding observations (excluding center where agent is):
+          * -1.0 if there is an obstacle or boundary
+          * Visit count (0, 1, 2, ...) for that position
         
         Returns:
-            np.array: Flattened state containing local view
-                     Total size: 9 (obstacles) + 9 (goal visibility) = 18
+            np.array: State vector of size 12
         """
         agent_row, agent_col = self.current_pos
+        goal_row, goal_col = self.goal_pos
         
-        # Local obstacle view (3x3 grid centered on agent)
-        local_obstacles = np.zeros((3, 3), dtype=np.float32)
-        local_goal = np.zeros((3, 3), dtype=np.float32)
+        # Normalize positions to [0, 1] range
+        state = [
+            agent_col / (self.size - 1),  # agentX (normalized)
+            agent_row / (self.size - 1),  # agentY (normalized) 
+            goal_col / (self.size - 1),   # goalX (normalized)
+            goal_row / (self.size - 1)    # goalY (normalized)
+        ]
         
-        # Check 3x3 area around agent
-        for i in range(3):
-            for j in range(3):
-                # Convert local coordinates to world coordinates
-                world_row = agent_row + (i - 1)  # -1, 0, +1 offset
-                world_col = agent_col + (j - 1)  # -1, 0, +1 offset
-                
-                # Check if this position is within bounds
-                if 0 <= world_row < self.size and 0 <= world_col < self.size:
-                    # Check if there's an obstacle at this position
-                    if (world_row, world_col) in self.obstacles:
-                        local_obstacles[i, j] = 1.0
-                    # Check if goal is at this position
-                    if (world_row, world_col) == self.goal_pos:
-                        local_goal[i, j] = 1.0
+        # 8 surrounding observations (3x3 grid excluding center)
+        # Order: Top-left, Top, Top-right, Left, Right, Bottom-left, Bottom, Bottom-right
+        offsets = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+        
+        for dy, dx in offsets:
+            world_row = agent_row + dy
+            world_col = agent_col + dx
+            world_pos = (world_row, world_col)
+            
+            # Check if position is within bounds
+            if 0 <= world_row < self.size and 0 <= world_col < self.size:
+                # Check if there's an obstacle at this position
+                if world_pos in self.obstacles:
+                    observation = -1.0  # Obstacle
                 else:
-                    # Out of bounds - treat as obstacle/wall
-                    local_obstacles[i, j] = 1.0
+                    # Get visit count for this position (0 if never visited)
+                    visit_count = self.visit_count.get(world_pos, 0)
+                    observation = float(visit_count)
+            else:
+                # Out of bounds - treat as obstacle
+                observation = -1.0
+            
+            state.append(observation)
         
-        # Agent's position is always at center (1,1) - implicit knowledge
-        # No need to encode it since it's always the same
-        
-        # Flatten and concatenate obstacle and goal views
-        state = np.concatenate([
-            local_obstacles.flatten(),    # 9 elements
-            local_goal.flatten()          # 9 elements
-        ])
-        
-        return state
+        return np.array(state, dtype=np.float32)
     
     def render(self, episode_info=None):
         """Display the current state of the grid world using pygame."""
@@ -362,6 +380,7 @@ class SimpleGridWorld:
                 f"Epsilon: {episode_info.get('epsilon', 0):.3f}",
                 f"Buffer: {episode_info.get('buffer_size', 0)}",
                 f"Success: {episode_info.get('successful_episodes', 0)}",
+                f"Visits: {len(self.visit_count)}",
                 "",
                 f"Recent Loss: {episode_info.get('loss', 'N/A'):.4f}" if isinstance(episode_info.get('loss', 0), (int, float)) else f"Loss: {episode_info.get('loss', 'N/A')}",
                 "",
@@ -654,27 +673,56 @@ class SimpleDDQNAgent:
     
     def act(self, state, training=True):
         """
-        Choose an action using epsilon-greedy policy with local observations.
+        Choose an action using epsilon-greedy policy with boundary-aware action selection.
         
-        With local observations, the agent can attempt any action. Invalid moves
-        (hitting walls or obstacles) will be handled by the environment returning
-        negative rewards, teaching the agent to avoid them.
+        The agent extracts its position from the state and only considers valid actions
+        that don't lead to boundary violations. This prevents the agent from attempting
+        moves that would result in hitting walls.
         
         Args:
-            state: Current local state observation
+            state: Current state observation [agentX, agentY, goalX, goalY, 8 surrounding obs]
             training (bool): Whether in training mode (affects exploration)
             
         Returns:
-            Selected action
+            Selected action (boundary-aware)
         """
-        # Epsilon-greedy action selection
+        # Extract agent position from state (denormalized)
+        agent_x = int(state[0] * (self.grid_size - 1))  # agentX (denormalized)
+        agent_y = int(state[1] * (self.grid_size - 1))  # agentY (denormalized)
+        
+        # Define valid actions based on current position
+        # Actions: 0=Up, 1=Right, 2=Down, 3=Left
+        valid_actions = []
+        
+        # Check each action for boundary violations
+        if agent_y > 0:  # Can move up
+            valid_actions.append(0)
+        if agent_x < self.grid_size - 1:  # Can move right
+            valid_actions.append(1)
+        if agent_y < self.grid_size - 1:  # Can move down
+            valid_actions.append(2)
+        if agent_x > 0:  # Can move left
+            valid_actions.append(3)
+        
+        # If no valid actions (shouldn't happen), allow all actions as fallback
+        if not valid_actions:
+            valid_actions = list(range(self.action_size))
+        
+        # Epsilon-greedy action selection from valid actions only
         if training and random.random() < self.epsilon:
-            # Explore: choose random action
-            action = random.randint(0, self.action_size - 1)
+            # Explore: choose random valid action
+            action = random.choice(valid_actions)
         else:
-            # Exploit: choose action with highest Q-value
+            # Exploit: choose valid action with highest Q-value
             q_values = self.main_network.predict(state)
-            action = np.argmax(q_values[0])
+            
+            # Mask invalid actions by setting their Q-values to very low values
+            masked_q_values = q_values[0].copy()
+            for i in range(self.action_size):
+                if i not in valid_actions:
+                    masked_q_values[i] = -np.inf
+            
+            action = np.argmax(masked_q_values)
         
         return action
     
@@ -966,7 +1014,7 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     
     # Create environment and agent
     env = SimpleGridWorld()
-    state_size = 18  # Local view: 9 (obstacles) + 9 (goal visibility)
+    state_size = 12  # New state: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs)
     agent = SimpleDDQNAgent(state_size=state_size, action_size=4, learning_rate=0.003, grid_size=env.size)  # Higher learning rate for faster learning
     
     # Training tracking
