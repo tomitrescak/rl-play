@@ -28,7 +28,14 @@ import sys
 from collections import deque
 import time
 import threading
+import matplotlib.pyplot as plt
+import matplotlib.backends.backend_agg as agg
+import os
+import traceback
 import copy
+import matplotlib.pyplot as plt
+import matplotlib.backends.backend_agg as agg
+from typing import Dict, Any, List, Optional, Tuple
 
 # Import replay buffer from main framework
 from ddqn.replay import ReplayBuffer
@@ -818,9 +825,10 @@ class SimpleDDQNAgent:
             self.epsilon *= self.epsilon_decay
 
 
-def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard", max_steps=15, step_delay=0.15, final_delay=2.0):
+def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard", max_steps=15, step_delay=0.15, final_delay=2.0, 
+                             training_data=None, live_visualizer=None, shared_pygame_objects=None):
     """
-    Core demonstration logic that can be used by both single and parallel demonstrations.
+    Core demonstration logic with integrated live plots visualization.
     
     Args:
         env: The environment to run demonstration in
@@ -830,6 +838,9 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
         max_steps: Maximum steps before ending demo
         step_delay: Delay between steps in seconds
         final_delay: Delay after final result in seconds
+        training_data: Dict with training metrics for live plotting
+        live_visualizer: Unused parameter for compatibility (plots are created directly)
+        shared_pygame_objects: Pre-initialized pygame objects (screen, clock, colors, fonts) for reuse
         
     Returns:
         Tuple of (total_reward, demo_steps, success)
@@ -849,6 +860,342 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
         action_prefix = ""
         success_emoji = ""
     
+    # Use shared pygame objects if provided, otherwise initialize for standalone demo
+    pygame_screen = None
+    clock = None
+    colors = None
+    font_large = None
+    font_medium = None
+    font_small = None
+    scores_history = []
+    losses_history = []
+    epsilon_history = []
+    steps_history = []
+    
+    if shared_pygame_objects:
+        # Use pre-initialized shared pygame objects
+        pygame_screen = shared_pygame_objects['screen']
+        clock = shared_pygame_objects['clock']
+        colors = shared_pygame_objects['colors']
+        fonts = shared_pygame_objects['fonts']
+        font_large = fonts['large']
+        font_medium = fonts['medium']
+        font_small = fonts['small']
+        
+        if training_data:
+            # Get training data
+            scores_history = training_data.get('scores', [])[-100:]  # Last 100 episodes
+            losses_history = training_data.get('losses', [])[-100:]
+            epsilon_history = training_data.get('epsilon', [])[-100:]
+            steps_history = training_data.get('steps', [])[-100:]
+            
+        print(f"🎨 Using shared pygame window with {len(scores_history)} episodes of data")
+        
+    elif training_data:
+        # Fallback: initialize pygame for standalone demonstration
+        try:
+            pygame.init()
+            window_width, window_height = 1400, 800
+            pygame_screen = pygame.display.set_mode((window_width, window_height))
+            pygame.display.set_caption("DDQN Demo - Live Training Plots")
+            clock = pygame.time.Clock()
+            
+            # Colors
+            colors = {
+                'background': (30, 30, 40),
+                'white': (255, 255, 255),
+                'black': (0, 0, 0),
+                'blue': (0, 100, 255),
+                'green': (0, 255, 0),
+                'red': (255, 0, 0),
+                'orange': (255, 165, 0),
+                'gray': (128, 128, 128),
+                'light_blue': (173, 216, 230),
+                'dark_gray': (80, 80, 80)
+            }
+            
+            # Fonts
+            font_large = pygame.font.Font(None, 32)
+            font_medium = pygame.font.Font(None, 24)
+            font_small = pygame.font.Font(None, 18)
+            
+            # Get training data
+            scores_history = training_data.get('scores', [])[-100:]  # Last 100 episodes
+            losses_history = training_data.get('losses', [])[-100:]
+            epsilon_history = training_data.get('epsilon', [])[-100:]
+            steps_history = training_data.get('steps', [])[-100:]
+            
+            print(f"🎨 Live demo plots initialized with {len(scores_history)} episodes of data")
+            
+        except Exception as e:
+            print(f"⚠️ Could not initialize pygame plots: {e}")
+            pygame_screen = None
+    
+    def draw_matplotlib_surface(data: List[float], title: str, color: str, 
+                               width: int, height: int, y_label: str = "Value") -> pygame.Surface:
+        """Create a matplotlib plot as a pygame surface."""
+        if not data or len(data) < 2:
+            # Create empty plot surface
+            surface = pygame.Surface((width, height))
+            surface.fill(colors['white'])
+            
+            # Draw title and "No data" message
+            title_text = font_medium.render(title, True, colors['black'])
+            no_data_text = font_small.render("No data available", True, colors['gray'])
+            
+            surface.blit(title_text, (10, 10))
+            surface.blit(no_data_text, (width//2 - 60, height//2))
+            return surface
+        
+        # Create matplotlib figure
+        fig = plt.figure(figsize=(width/100, height/100), dpi=100)
+        ax = fig.add_subplot(111)
+        
+        # Plot data
+        episodes = list(range(len(data)))
+        ax.plot(episodes, data, color=color, linewidth=1.5, alpha=0.8)
+        
+        # Add moving average if enough data
+        if len(data) > 10:
+            window = min(20, len(data) // 3)
+            if window > 1:
+                moving_avg = []
+                for i in range(len(data)):
+                    start_idx = max(0, i - window + 1)
+                    moving_avg.append(np.mean(data[start_idx:i+1]))
+                ax.plot(episodes, moving_avg, color='red', linewidth=2, alpha=0.9)
+        
+        # Styling
+        ax.set_title(title, fontsize=10, fontweight='bold', pad=10)
+        ax.set_xlabel('Episode', fontsize=8)
+        ax.set_ylabel(y_label, fontsize=8)
+        ax.grid(True, alpha=0.3, linewidth=0.5)
+        ax.tick_params(labelsize=7)
+        
+        # Set tight layout
+        fig.tight_layout(pad=1.0)
+        
+        # Convert to pygame surface
+        canvas = agg.FigureCanvasAgg(fig)
+        canvas.draw()
+        renderer = canvas.get_renderer()
+        raw_data = renderer.buffer_rgba()
+        size = canvas.get_width_height()
+        
+        # Convert memoryview to bytes for pygame compatibility
+        if hasattr(raw_data, 'tobytes'):
+            raw_data = raw_data.tobytes()
+        else:
+            raw_data = bytes(raw_data)
+        
+        surface = pygame.image.fromstring(raw_data, size, 'RGBA')
+        plt.close(fig)  # Clean up
+        
+        return surface
+    
+    def draw_environment_pygame(rect, env_state, colors, fonts):
+        """Draw the gridworld environment on pygame screen."""
+        if not env_state:
+            # Draw placeholder
+            pygame.draw.rect(pygame_screen, colors['dark_gray'], rect)
+            text = fonts['medium'].render("Environment Loading...", True, colors['white'])
+            text_rect = text.get_rect(center=rect.center)
+            pygame_screen.blit(text, text_rect)
+            return
+        
+        # Fill background
+        pygame.draw.rect(pygame_screen, colors['light_blue'], rect)
+        
+        # Calculate cell size
+        cell_size = min(rect.width, rect.height) // env_state['size']
+        grid_width = cell_size * env_state['size']
+        grid_height = cell_size * env_state['size']
+        
+        # Center the grid
+        start_x = rect.x + (rect.width - grid_width) // 2
+        start_y = rect.y + (rect.height - grid_height) // 2
+        
+        # Draw grid lines
+        for i in range(env_state['size'] + 1):
+            # Vertical lines
+            x = start_x + i * cell_size
+            pygame.draw.line(pygame_screen, colors['gray'], 
+                           (x, start_y), (x, start_y + grid_height), 1)
+            # Horizontal lines
+            y = start_y + i * cell_size
+            pygame.draw.line(pygame_screen, colors['gray'], 
+                           (start_x, y), (start_x + grid_width, y), 1)
+        
+        # Draw visited cells (heat map)
+        max_visits = max(env_state['visit_count'].values()) if env_state['visit_count'] else 1
+        for pos, visits in env_state['visit_count'].items():
+            row, col = pos
+            if visits > 0:
+                intensity = min(255, int(255 * visits / max_visits))
+                color = (255 - intensity//2, 255 - intensity//2, 255)
+                cell_rect = pygame.Rect(
+                    start_x + col * cell_size + 1,
+                    start_y + row * cell_size + 1,
+                    cell_size - 2,
+                    cell_size - 2
+                )
+                pygame.draw.rect(pygame_screen, color, cell_rect)
+                
+                # Draw visit count
+                if visits > 0:
+                    visit_text = fonts['small'].render(str(visits), True, colors['black'])
+                    text_rect = visit_text.get_rect(center=cell_rect.center)
+                    pygame_screen.blit(visit_text, text_rect)
+        
+        # Draw obstacles
+        for obs_row, obs_col in env_state['obstacles']:
+            cell_rect = pygame.Rect(
+                start_x + obs_col * cell_size,
+                start_y + obs_row * cell_size,
+                cell_size,
+                cell_size
+            )
+            pygame.draw.rect(pygame_screen, colors['red'], cell_rect)
+            
+            # Add 'X'
+            x_text = fonts['medium'].render('X', True, colors['white'])
+            text_rect = x_text.get_rect(center=cell_rect.center)
+            pygame_screen.blit(x_text, text_rect)
+        
+        # Draw goal
+        goal_row, goal_col = env_state['goal_pos']
+        goal_rect = pygame.Rect(
+            start_x + goal_col * cell_size,
+            start_y + goal_row * cell_size,
+            cell_size,
+            cell_size
+        )
+        pygame.draw.rect(pygame_screen, colors['green'], goal_rect)
+        g_text = fonts['medium'].render('G', True, colors['white'])
+        text_rect = g_text.get_rect(center=goal_rect.center)
+        pygame_screen.blit(g_text, text_rect)
+        
+        # Draw agent
+        agent_row, agent_col = env_state['current_pos']
+        agent_rect = pygame.Rect(
+            start_x + agent_col * cell_size,
+            start_y + agent_row * cell_size,
+            cell_size,
+            cell_size
+        )
+        pygame.draw.rect(pygame_screen, colors['blue'], agent_rect)
+        a_text = fonts['medium'].render('A', True, colors['white'])
+        text_rect = a_text.get_rect(center=agent_rect.center)
+        pygame_screen.blit(a_text, text_rect)
+    
+    def draw_info_panel_pygame(rect, episode_info, env_state, colors, fonts):
+        """Draw episode information panel on pygame screen."""
+        pygame.draw.rect(pygame_screen, colors['white'], rect)
+        pygame.draw.rect(pygame_screen, colors['black'], rect, 2)
+        
+        if not episode_info:
+            return
+        
+        # Title
+        title = fonts['large'].render("Demo Info", True, colors['black'])
+        pygame_screen.blit(title, (rect.x + 10, rect.y + 10))
+        
+        # Information items
+        y_offset = 50
+        info_items = [
+            f"Episode: {episode_info.get('episode', 'N/A')}",
+            f"Step: {episode_info.get('step', 'N/A')}",
+            f"Reward: {episode_info.get('total_reward', 0):.2f}",
+            f"Epsilon: {episode_info.get('epsilon', 0):.3f}",
+            f"Buffer Size: {episode_info.get('buffer_size', 0)}",
+            f"Success Count: {episode_info.get('successful_episodes', 0)}",
+            f"Visited Tiles: {len(env_state['visit_count']) if env_state else 0}",
+            "",
+            f"Last Action: {episode_info.get('last_action', 'None')}",
+            "",
+            f"Status: {episode_info.get('result', 'Demonstrating...')}"
+        ]
+        
+        for item in info_items:
+            if item:  # Skip empty strings
+                text = fonts['small'].render(item, True, colors['black'])
+                pygame_screen.blit(text, (rect.x + 10, rect.y + y_offset))
+            y_offset += 22
+    
+    def render_pygame_plots(episode_info):
+        """Render the pygame window with plots and environment."""
+        if not pygame_screen:
+            return True
+            
+        # Handle pygame events
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return False
+        
+        # Clear screen
+        pygame_screen.fill(colors['background'])
+        
+        # Layout definitions
+        env_size = 400
+        env_rect = pygame.Rect(20, 20, env_size, env_size)
+        info_rect = pygame.Rect(20, env_size + 40, env_size, 300)
+        
+        # Plot areas (right side)
+        plot_width, plot_height = 450, 180
+        plots_start_x = env_size + 60
+        plot1_rect = pygame.Rect(plots_start_x, 20, plot_width, plot_height)
+        plot2_rect = pygame.Rect(plots_start_x, 220, plot_width, plot_height)
+        plot3_rect = pygame.Rect(plots_start_x, 420, plot_width, plot_height)
+        plot4_rect = pygame.Rect(plots_start_x, 620, plot_width, plot_height)
+        
+        # Draw environment
+        env_state = {
+            'current_pos': env.current_pos,
+            'goal_pos': env.goal_pos,
+            'obstacles': env.obstacles,
+            'visit_count': env.visit_count,
+            'size': env.size
+        }
+        fonts = {'large': font_large, 'medium': font_medium, 'small': font_small}
+        draw_environment_pygame(env_rect, env_state, colors, fonts)
+        
+        # Draw info panel
+        draw_info_panel_pygame(info_rect, episode_info, env_state, colors, fonts)
+        
+        # Draw plots if we have training data
+        if training_data and len(scores_history) > 0:
+            # Episode scores
+            scores_surface = draw_matplotlib_surface(
+                scores_history, "Episode Scores", 'blue', plot_width, plot_height, "Score"
+            )
+            pygame_screen.blit(scores_surface, plot1_rect)
+            
+            # Training loss
+            if any(loss > 0 for loss in losses_history):
+                loss_surface = draw_matplotlib_surface(
+                    [l for l in losses_history if l > 0], 
+                    "Training Loss", 'red', plot_width, plot_height, "Loss"
+                )
+                pygame_screen.blit(loss_surface, plot2_rect)
+            
+            # Epsilon decay
+            epsilon_surface = draw_matplotlib_surface(
+                epsilon_history, "Epsilon Decay", 'green', plot_width, plot_height, "Epsilon"
+            )
+            pygame_screen.blit(epsilon_surface, plot3_rect)
+            
+            # Episode lengths
+            steps_surface = draw_matplotlib_surface(
+                steps_history, "Episode Length", 'orange', plot_width, plot_height, "Steps"
+            )
+            pygame_screen.blit(steps_surface, plot4_rect)
+        
+        # Update display
+        pygame.display.flip()
+        clock.tick(30)  # 30 FPS
+        
+        return True
+    
     # Show initial state
     episode_info = {
         'episode': episode_prefix,
@@ -858,10 +1205,19 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
         'epsilon': agent.epsilon,
         'loss': 0.0,
         'buffer_size': len(agent.replay_buffer),
-        'successful_episodes': 0,  # Will be updated by caller if needed
+        'successful_episodes': training_data.get('successful_episodes', 0) if training_data else 0,
         'result': f'{emoji_prefix}: Demonstrating current policy...'.strip()
     }
-    env.render(episode_info)
+    
+    # Update display
+    if pygame_screen:
+        if not render_pygame_plots(episode_info):
+            if not shared_pygame_objects:  # Only quit if not using shared objects
+                pygame.quit()
+            pygame_screen = None
+    else:
+        env.render(episode_info)
+    
     time.sleep(step_delay * 5 if mode == "standard" else step_delay * 4)  # Longer pause to see start
     
     # Run demonstration episode
@@ -889,7 +1245,17 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
             'last_action': actions_names[action],
             'result': result_text
         })
-        env.render(episode_info)
+        
+        # Update display
+        if pygame_screen:
+            if not render_pygame_plots(episode_info):
+                if not shared_pygame_objects:  # Only quit if not using shared objects
+                    pygame.quit()
+                pygame_screen = None
+                break
+        else:
+            env.render(episode_info)
+        
         time.sleep(step_delay)
         
         if done:
@@ -905,8 +1271,20 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
     episode_info.update({
         'result': final_result
     })
-    env.render(episode_info)
-    time.sleep(final_delay)
+    
+    # Final update to display
+    if pygame_screen:
+        # Show final result for a bit longer
+        for _ in range(int(final_delay * 30)):  # 30 FPS
+            if not render_pygame_plots(episode_info):
+                break
+            time.sleep(0.033)
+        # Only quit pygame if not using shared objects
+        if not shared_pygame_objects:
+            pygame.quit()
+    else:
+        env.render(episode_info)
+        time.sleep(final_delay)
     
     return total_reward, demo_steps, success
 
@@ -939,7 +1317,7 @@ def demonstrate_agent(env, agent, episode_number, successful_episodes, losses):
     print("🔄 Resuming training...\n")
 
 
-def parallel_demonstrate_agent(agent_ref, training_status):
+def parallel_demonstrate_agent(agent_ref, training_status, training_data_ref=None):
     """
     Continuously demonstrate the agent's current policy in a separate thread during training.
     Runs demos back-to-back without delay, always using the most current network.
@@ -947,12 +1325,58 @@ def parallel_demonstrate_agent(agent_ref, training_status):
     Args:
         agent_ref: Dictionary containing 'agent' reference and 'episode' counter
         training_status: Dictionary with 'running' flag to control the demo loop
+        training_data_ref: Optional dictionary with training metrics for live plotting
     """
     print("🎬 Starting continuous parallel demonstration thread...")
     
     # Create a separate environment for demonstrations
     demo_env = SimpleGridWorld()
     demo_count = 0
+    
+    # Initialize pygame window once for live plots if training data is provided
+    shared_pygame_screen = None
+    shared_pygame_objects = None
+    if training_data_ref:
+        try:
+            pygame.init()
+            window_width, window_height = 1400, 800
+            shared_pygame_screen = pygame.display.set_mode((window_width, window_height))
+            pygame.display.set_caption("DDQN Training - Live Plots")
+            
+            clock = pygame.time.Clock()
+            
+            # Colors
+            colors = {
+                'background': (30, 30, 40),
+                'white': (255, 255, 255),
+                'black': (0, 0, 0),
+                'blue': (0, 100, 255),
+                'green': (0, 255, 0),
+                'red': (255, 0, 0),
+                'orange': (255, 165, 0),
+                'gray': (128, 128, 128),
+                'light_blue': (173, 216, 230),
+                'dark_gray': (80, 80, 80)
+            }
+            
+            # Fonts
+            font_large = pygame.font.Font(None, 32)
+            font_medium = pygame.font.Font(None, 24)
+            font_small = pygame.font.Font(None, 18)
+            
+            shared_pygame_objects = {
+                'screen': shared_pygame_screen,
+                'clock': clock,
+                'colors': colors,
+                'fonts': {'large': font_large, 'medium': font_medium, 'small': font_small}
+            }
+            
+            print(f"🎨 Live plots pygame window initialized successfully!")
+            
+        except Exception as e:
+            print(f"⚠️ Could not initialize pygame plots: {e}")
+            shared_pygame_screen = None
+            shared_pygame_objects = None
     
     while training_status['running']:
         try:
@@ -968,6 +1392,17 @@ def parallel_demonstrate_agent(agent_ref, training_status):
             demo_count += 1
             print(f"\n🎬 [DEMO #{demo_count}] Running continuous demo (Training Ep {current_episode})...")
             
+            # Get current training data for live plots
+            current_training_data = None
+            if training_data_ref:
+                current_training_data = {
+                    'scores': training_data_ref.get('scores', []).copy(),
+                    'losses': training_data_ref.get('losses', []).copy(),
+                    'epsilon': training_data_ref.get('epsilon', []).copy(),
+                    'steps': training_data_ref.get('steps', []).copy(),
+                    'successful_episodes': training_status.get('successful_episodes', 0)
+                }
+            
             # Use the shared demonstration logic with live mode
             # Faster step delay for continuous demos
             total_reward, demo_steps, success = _run_single_demonstration(
@@ -977,7 +1412,9 @@ def parallel_demonstrate_agent(agent_ref, training_status):
                 mode="live",
                 max_steps=20,
                 step_delay=0.15,  # Faster demos for continuous play
-                final_delay=0.8   # Shorter pause between demos
+                final_delay=0.8,   # Shorter pause between demos
+                training_data=current_training_data,
+                shared_pygame_objects=shared_pygame_objects
             )
             
             print(f"🎬 [DEMO #{demo_count}] Training Ep {current_episode}: {total_reward:.2f} in {demo_steps} steps - {'✅' if success else '❌'}")
@@ -990,19 +1427,25 @@ def parallel_demonstrate_agent(agent_ref, training_status):
             print(f"🚫 [DEMO] Error in demonstration: {e}")
             time.sleep(1.0)  # Wait before retrying
     
+    # Clean up pygame if it was initialized
+    if shared_pygame_screen:
+        pygame.quit()
+        print("🎨 Live plots pygame window closed.")
+    
     # Close demo environment
     demo_env.close()
     print(f"🎬 Continuous parallel demonstration thread stopped after {demo_count} demos.")
 
 
-def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=True):
+def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=True, enable_live_plots=True):
     """
-    Train a DDQN agent on the SimpleGridWorld environment with optional parallel demonstration.
+    Train a DDQN agent on the SimpleGridWorld environment with optional parallel demonstration and live plots.
     
     Args:
         episodes (int): Maximum number of episodes to train for
         render_frequency (int): How often to render the environment
         enable_parallel_demo (bool): Whether to run parallel demonstrations during training
+        enable_live_plots (bool): Whether to show live training plots (only in background demo thread)
         
     Returns:
         Tuple of (agent, training_scores, training_losses)
@@ -1010,19 +1453,23 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     print("🚀 Starting DDQN Training!")
     print(f"📊 Max Episodes: {episodes}")
     print(f"🎬 Parallel Demo: {'Enabled' if enable_parallel_demo else 'Disabled'}")
+    print(f"📈 Live Plots: {'Enabled in background demo' if enable_live_plots and enable_parallel_demo else 'Disabled'}")
     print("="*50)
     
     # Create environment and agent
     env = SimpleGridWorld()
     state_size = 12  # New state: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs)
-    agent = SimpleDDQNAgent(state_size=state_size, action_size=4, learning_rate=0.003, grid_size=env.size)  # Higher learning rate for faster learning
+    agent = SimpleDDQNAgent(state_size=state_size, action_size=4, learning_rate=0.003, grid_size=env.size)
     
-    # Training tracking
+    # Training tracking (no pygame in main thread)
     scores = []
     losses = []
     running_score = 0
     total_steps = 0
     successful_episodes = 0
+    
+    # Plot data for sharing with background demo (if enabled)
+    plot_data = {'scores': [], 'losses': [], 'epsilon': [], 'steps': []}
     
     # Setup for parallel demonstration
     demo_thread = None
@@ -1031,14 +1478,19 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
         agent_ref = {'agent': agent, 'episode': 0}
         training_status = {'running': True, 'successful_episodes': successful_episodes}
         
+        # Share training data for live demo plots (only if live plots enabled)
+        training_data_ref = plot_data if enable_live_plots else None
+        
         # Start the continuous parallel demonstration thread
         demo_thread = threading.Thread(
             target=parallel_demonstrate_agent,
-            args=(agent_ref, training_status),  # No demo interval - runs continuously
+            args=(agent_ref, training_status, training_data_ref),
             daemon=True
         )
         demo_thread.start()
         print("🎬 Continuous parallel demonstration thread started!")
+        if enable_live_plots:
+            print("📈 Live plots will be shown in the demo window!")
     
     # Training loop with multiple stopping conditions
     start_time = time.time()
@@ -1047,8 +1499,9 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
         state = env.reset()
         total_reward = 0
         episode_steps = 0
+        episode_losses = []
         
-        # Episode loop (normal training without animation)
+        # Episode loop (normal training without visualization)
         while True:
             # Agent selects action
             action = agent.act(state, training=True)
@@ -1069,6 +1522,7 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
             loss = agent.replay()
             if loss is not None:
                 losses.append(loss)
+                episode_losses.append(loss)
             
             # Check if episode is done
             if done:
@@ -1086,8 +1540,22 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
         # Count successful episodes and update epsilon only on success
         if total_reward > 5:  # Goal gives +10, so >5 means likely reached goal
             successful_episodes += 1
-       
+        
         agent.update_epsilon_on_success()
+        
+        # Update shared plot data for background demo (if enabled)
+        if enable_parallel_demo and enable_live_plots:
+            avg_loss = np.mean(episode_losses) if episode_losses else 0
+            plot_data['scores'].append(total_reward)
+            plot_data['losses'].append(avg_loss)
+            plot_data['epsilon'].append(agent.epsilon)
+            plot_data['steps'].append(episode_steps)
+            
+            # Limit history length for performance
+            max_history = 200
+            for key in plot_data:
+                if len(plot_data[key]) > max_history:
+                    plot_data[key] = plot_data[key][-max_history:]
         
         # Update references for parallel demonstration
         if enable_parallel_demo:
@@ -1138,178 +1606,6 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     return agent, scores, losses
 
 
-def create_pygame_plots(scores, losses):
-    """
-    Create interactive pygame visualization of training results.
-    
-    Args:
-        scores: List of episode scores
-        losses: List of training losses
-    """
-    if not scores:
-        print("⚠️  No training data to visualize!")
-        return
-    
-    # Initialize pygame for plotting
-    pygame.init()
-    
-    # Plot window settings
-    plot_width = 1200
-    plot_height = 600
-    plot_screen = pygame.display.set_mode((plot_width, plot_height))
-    pygame.display.set_caption("DDQN Training Results")
-    
-    # Colors for plots
-    colors = {
-        'background': (240, 240, 240),
-        'white': (255, 255, 255),
-        'black': (0, 0, 0),
-        'blue': (0, 100, 255),
-        'red': (255, 50, 50),
-        'green': (0, 200, 0),
-        'orange': (255, 165, 0),
-        'gray': (128, 128, 128)
-    }
-    
-    # Font for text
-    font = pygame.font.Font(None, 24)
-    title_font = pygame.font.Font(None, 32)
-    
-    clock = pygame.time.Clock()
-    running = True
-    
-    # Calculate plot areas
-    plot1_rect = pygame.Rect(50, 50, 500, 250)  # Episode scores
-    plot2_rect = pygame.Rect(600, 50, 500, 250)  # Running average
-    plot3_rect = pygame.Rect(50, 350, 500, 200) if losses else None  # Losses
-    
-    # Calculate running average
-    running_avg = []
-    window_size = min(10, len(scores))
-    for i in range(len(scores)):
-        start_idx = max(0, i - window_size + 1)
-        running_avg.append(np.mean(scores[start_idx:i+1]))
-    
-    def draw_plot(screen, rect, data, title, color, y_label="Value"):
-        """Draw a simple line plot."""
-        # Draw background
-        pygame.draw.rect(screen, colors['white'], rect)
-        pygame.draw.rect(screen, colors['black'], rect, 2)
-        
-        # Draw title
-        title_text = title_font.render(title, True, colors['black'])
-        title_rect = title_text.get_rect(centerx=rect.centerx, y=rect.y - 30)
-        screen.blit(title_text, title_rect)
-        
-        if not data:
-            return
-        
-        # Calculate scaling
-        min_val = min(data)
-        max_val = max(data)
-        val_range = max_val - min_val if max_val != min_val else 1
-        
-        # Draw axes
-        pygame.draw.line(screen, colors['black'], 
-                        (rect.left + 30, rect.bottom - 30), 
-                        (rect.right - 10, rect.bottom - 30), 2)  # X-axis
-        pygame.draw.line(screen, colors['black'], 
-                        (rect.left + 30, rect.top + 10), 
-                        (rect.left + 30, rect.bottom - 30), 2)  # Y-axis
-        
-        # Draw data points
-        plot_width = rect.width - 50
-        plot_height = rect.height - 50
-        
-        if len(data) > 1:
-            points = []
-            for i, value in enumerate(data):
-                x = rect.left + 30 + (i * plot_width) // (len(data) - 1)
-                y = rect.bottom - 30 - int(((value - min_val) / val_range) * plot_height)
-                points.append((x, y))
-            
-            # Draw line
-            if len(points) > 1:
-                pygame.draw.lines(screen, color, False, points, 2)
-            
-            # Draw success threshold line for scores
-            if "Score" in title:
-                threshold_y = rect.bottom - 30 - int(((5 - min_val) / val_range) * plot_height)
-                if rect.top < threshold_y < rect.bottom:
-                    pygame.draw.line(screen, colors['green'], 
-                                   (rect.left + 30, threshold_y), 
-                                   (rect.right - 10, threshold_y), 1)
-        
-        # Draw labels
-        y_label_text = font.render(y_label, True, colors['black'])
-        screen.blit(y_label_text, (rect.left + 5, rect.top + 10))
-        
-        # Draw values
-        min_text = font.render(f"{min_val:.2f}", True, colors['black'])
-        max_text = font.render(f"{max_val:.2f}", True, colors['black'])
-        screen.blit(min_text, (rect.left + 35, rect.bottom - 25))
-        screen.blit(max_text, (rect.left + 35, rect.top + 15))
-    
-    while running:
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE or event.key == pygame.K_q:
-                    running = False
-        
-        # Fill background
-        plot_screen.fill(colors['background'])
-        
-        # Draw plots
-        draw_plot(plot_screen, plot1_rect, scores, "Episode Scores", colors['blue'], "Score")
-        draw_plot(plot_screen, plot2_rect, running_avg, f"Running Average (window={window_size})", colors['red'], "Avg Score")
-        
-        if losses and plot3_rect:
-            # Smooth losses for better visualization
-            smooth_losses = losses
-            if len(losses) > 50:
-                smooth_losses = []
-                window = 20
-                for i in range(len(losses)):
-                    start_idx = max(0, i - window + 1)
-                    smooth_losses.append(np.mean(losses[start_idx:i+1]))
-            draw_plot(plot_screen, plot3_rect, smooth_losses, "Training Loss", colors['orange'], "Loss")
-        
-        # Draw statistics
-        stats_y = 580 if not losses else 320
-        stats = [
-            f"Total Episodes: {len(scores)}",
-            f"Average Score: {np.mean(scores):.2f} ± {np.std(scores):.2f}",
-            f"Best Score: {np.max(scores):.2f}",
-            f"Success Rate: {sum(1 for s in scores if s > 5) / len(scores) * 100:.1f}%"
-        ]
-        
-        if losses:
-            stats.extend([
-                f"Final Loss: {losses[-1]:.4f}",
-                f"Average Loss: {np.mean(losses):.4f}"
-            ])
-        
-        for i, stat in enumerate(stats):
-            text = font.render(stat, True, colors['black'])
-            plot_screen.blit(text, (600, stats_y + i * 25))
-        
-        # Draw instructions
-        instructions = [
-            "Press ESC or Q to close",
-            "Training Results Visualization"
-        ]
-        for i, instruction in enumerate(instructions):
-            text = font.render(instruction, True, colors['gray'])
-            plot_screen.blit(text, (10, plot_height - 40 + i * 20))
-        
-        pygame.display.flip()
-        clock.tick(60)
-    
-    pygame.quit()
-    print("📊 Training visualization closed")
-
 
 def show_device_info():
     """Display current device configuration."""
@@ -1341,7 +1637,10 @@ def main():
     print("• Experience Replay for stable learning")
     print("• Target Networks for stable training")
     print("• Epsilon-Greedy exploration strategy")
-    print("• 🎬 NEW: Parallel live demonstrations during training!")
+    print("• Boundary-aware action selection")
+    print("• Visit tracking with penalty system")
+    print("• � NEW: Live training visualization with real-time plots!")
+    print("• 🎬 Parallel live demonstrations during training!")
     print("\n" + "="*60)
     
     try:
@@ -1350,13 +1649,15 @@ def main():
         print("  • Maximum episodes reached (600)")
         print("  • Agent consistently solves the environment (80% success)")
         print("  • Expected time: 2-5 minutes")
-        print("  • 🎬 CONTINUOUS DEMO: Live demonstrations running non-stop during training!")
-        print("\n🚀 Starting training with continuous live demonstrations...")
+        print("  • � LIVE PLOTS: Real-time training visualization with matplotlib in pygame!")
+        print("  • 📊 See environment, episode info, and training metrics live!")
+        print("\n🚀 Starting training with live visualization...")
         
         agent, scores, losses = train_ddqn_agent(
             episodes=600,               # Reduced for faster learning
             render_frequency=10,        # Show progress every 10 episodes
-            enable_parallel_demo=True   # Enable continuous parallel demonstrations
+            enable_parallel_demo=True,  # Enable parallel demo with live plots
+            enable_live_plots=True      # Enable live training visualization (reuses pygame window)
         )
         
         # Brief final demonstration after training (parallel demo stopped)
@@ -1371,8 +1672,8 @@ def main():
         env.close()
         
         # Always show pygame training results visualization
-        print("\n📊 Showing training results in pygame...")
-        create_pygame_plots(scores, losses)
+        print("\n📊 Training results were shown live during parallel demonstrations")
+        # create_pygame_plots(scores, losses)  # Handled by live visualization
         
         # Provide learning insights
         print("\n📚 Learning Summary:")
@@ -1403,20 +1704,17 @@ def main():
     except KeyboardInterrupt:
         print("\n\n⏹️  Training interrupted by user")
         print("The pygame visualization will still be shown with available data...")
-        if 'scores' in locals() and scores:
-            create_pygame_plots(scores, losses if 'losses' in locals() else [])
-        else:
-            print("⚠️  No training data available for visualization")
         
     except Exception as e:
         print(f"\n❌ An error occurred: {e}")
         print("This might be due to missing dependencies or other issues.")
         print("The pygame visualization will be shown if any data is available...")
-        if 'scores' in locals() and scores:
-            create_pygame_plots(scores, losses if 'losses' in locals() else [])
         import traceback
         traceback.print_exc()
 
 
 if __name__ == "__main__":
     main()
+
+
+
