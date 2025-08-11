@@ -17,7 +17,7 @@ import threading
 import time
 
 from ddqn.environment import Environment
-
+from experiment import config
 
 class LiveTrainingVisualizer:
     """
@@ -382,7 +382,7 @@ class LiveTrainingVisualizer:
         
         self.demo_thread = threading.Thread(
             target=self.run_async_demo,
-            args=(env, agent_ref, training_status, training_data_ref),
+            args=(env, agent_ref, training_status, training_data_ref, config['max_episode_steps']),
             daemon=True
         )
         self.demo_thread.start()
@@ -394,7 +394,7 @@ class LiveTrainingVisualizer:
         with self._render_lock:
             self._running = False
     
-    def run_async_demo(self, env_init: Environment, agent_ref, training_status, training_data_ref=None):
+    def run_async_demo(self, env_init: Environment, agent_ref, training_status, training_data_ref=None, max_steps=20):
         """
         Continuously demonstrate the agent's current policy in a separate thread during training.
         
@@ -433,7 +433,8 @@ class LiveTrainingVisualizer:
                     # Run the demonstration episode
                     success = self._run_demo_episode(
                         demo_env, current_agent, current_episode, 
-                        training_data_ref, training_status, demo_count
+                        training_data_ref, training_status, demo_count,
+                        max_steps=max_steps
                     )
                     
                     # Brief check if training is still running before starting next demo

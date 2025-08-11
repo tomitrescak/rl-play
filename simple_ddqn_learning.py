@@ -124,7 +124,8 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         grid_size=env.size,
         environment=env,
         use_gpu=GPU_ENABLED,
-        epsilon_decay=epsilon_decay
+        epsilon_decay=epsilon_decay,
+        batch_size=32
     )
     
     # Training tracking
