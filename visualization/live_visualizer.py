@@ -16,6 +16,8 @@ from typing import Dict, Any, List, Optional, Callable
 import threading
 import time
 
+from ddqn.environment import Environment
+
 
 class LiveTrainingVisualizer:
     """
@@ -29,35 +31,65 @@ class LiveTrainingVisualizer:
     - Customizable grid rendering function
     """
     
-    def __init__(self, num_graphs: int = 4, grid_size: int = 5, 
-                 grid_render_function: Optional[Callable] = None):
+    def __init__(self, environment, num_graphs: int = 4, grid_size: int = 5):
         """
         Initialize the live training visualizer.
         
         Args:
             num_graphs (int): Number of training graphs to display (default: 4)
             grid_size (int): Size of the grid environment (default: 5)
-            grid_render_function (Callable): Custom function to render the grid environment
+            grid_render_function (Callable): Function to render the grid environment (MANDATORY)
         """
+
+        
         self.num_graphs = num_graphs
         self.grid_size = grid_size
-        self.grid_render_function = grid_render_function
+        self.env_class: type[Environment] = environment
         
         # Calculate dimensions
         self.cell_size = 80
         self.grid_width = self.grid_size * self.cell_size
-        self.info_panel_width = 200
+        self.info_panel_width = 350  # Increased width
+        self.info_panel_height = 200  
+        self.graph_width = 350  # Increased width to match info panel
+        self.graph_height = 150  
         self.spacing = 20
         
-        # Total window dimensions
-        self.window_width = self.grid_width + self.spacing + self.info_panel_width + self.spacing
-        self.window_height = max(800, self.grid_width + 100)
+        # Calculate required dimensions more accurately
+        right_panel_width = max(self.info_panel_width, self.graph_width)
+        graphs_total_height = self.num_graphs * (self.graph_height + self.spacing)  # Add spacing between graphs
+        
+        # Calculate minimum height needed for all components
+        min_height_needed = (
+            self.spacing +                    # Top margin
+            self.info_panel_height +         # Info panel
+            self.spacing +                   # Gap between info and graphs
+            graphs_total_height +            # All graphs with spacing
+            self.spacing                     # Bottom margin
+        )
+        
+        # Calculate window dimensions - ensure adequate space
+        self.window_width = self.grid_width + (3 * self.spacing) + right_panel_width
+        self.window_height = max(min_height_needed, self.grid_width + (2 * self.spacing))
+        
+        # Ensure minimum window size
+        self.window_width = max(self.window_width, 800)
+        self.window_height = max(self.window_height, 600)
         
         # Initialize pygame
         pygame.init()
-        self.screen = pygame.display.set_mode((self.window_width, self.window_height))
+        # Create window with fixed size (explicitly prevent resizing)
+        self.screen = pygame.display.set_mode(
+            (self.window_width, self.window_height), 
+            pygame.DOUBLEBUF  # Use double buffering, no RESIZABLE flag
+        )
         pygame.display.set_caption("DDQN Training - Live Visualization")
         self.clock = pygame.time.Clock()
+        
+        # Store original window size for reference only
+        self._original_size = (self.window_width, self.window_height)
+        
+        print(f"🎨 Window created with size: {self.window_width}x{self.window_height}")
         
         # Colors
         self.colors = {
@@ -84,6 +116,9 @@ class LiveTrainingVisualizer:
         # Layout rectangles
         self._setup_layout()
         
+        # Enforce fixed window size
+        self._enforce_fixed_window_size()
+        
         # Thread safety
         self._render_lock = threading.Lock()
         self._running = True
@@ -91,8 +126,10 @@ class LiveTrainingVisualizer:
         print(f"🎨 LiveTrainingVisualizer initialized:")
         print(f"   Window size: {self.window_width}x{self.window_height}")
         print(f"   Grid size: {grid_size}x{grid_size} ({self.grid_width}x{self.grid_width}px)")
-        print(f"   Info panel: {self.info_panel_width}px width")
+        print(f"   Info panel: {right_panel_width}px width")
+        print(f"   Graph size: {self.graph_width}x{self.graph_height}px each")
         print(f"   Number of graphs: {num_graphs}")
+        print(f"   Fixed window sizing enabled - no runtime resizing")
     
     def _setup_layout(self):
         """Setup the layout rectangles for different components."""
@@ -105,135 +142,37 @@ class LiveTrainingVisualizer:
         )
         
         # Info panel area (right side, top)
-        info_panel_x = self.grid_width + 2 * self.spacing
+        info_panel_x = self.grid_width + (2 * self.spacing)
+        right_panel_width = max(self.info_panel_width, self.graph_width)
         self.info_panel_rect = pygame.Rect(
             info_panel_x,
             self.spacing,
-            self.info_panel_width,
-            200
+            right_panel_width,
+            self.info_panel_height
         )
         
         # Graph areas (right side, below info panel)
-        graph_width = self.info_panel_width
-        graph_height = min(120, (self.window_height - 250 - self.spacing * 2) // self.num_graphs)
-        
+        graphs_start_y = self.spacing + self.info_panel_height + self.spacing
         self.graph_rects = []
         for i in range(self.num_graphs):
-            graph_y = 250 + i * (graph_height + 10)
+            graph_y = graphs_start_y + i * (self.graph_height + self.spacing)
             self.graph_rects.append(pygame.Rect(
                 info_panel_x,
                 graph_y,
-                graph_width,
-                graph_height
+                self.graph_width,
+                self.graph_height
             ))
-    
-    def _default_grid_render(self, rect: pygame.Rect, env_state: Dict[str, Any]):
-        """
-        Default grid rendering function for SimpleGridWorld environments.
         
-        Args:
-            rect (pygame.Rect): Rectangle area to draw the grid in
-            env_state (Dict): Environment state with keys: current_pos, goal_pos, obstacles, visit_count, size
-        """
-        if not env_state:
-            # Draw placeholder
-            pygame.draw.rect(self.screen, self.colors['dark_gray'], rect)
-            text = self.fonts['medium'].render("Environment Loading...", True, self.colors['white'])
-            text_rect = text.get_rect(center=rect.center)
-            self.screen.blit(text, text_rect)
-            return
+        # Verify layout fits within window dimensions
+        max_x = max(rect.right for rect in [self.grid_rect, self.info_panel_rect] + self.graph_rects)
+        max_y = max(rect.bottom for rect in [self.grid_rect, self.info_panel_rect] + self.graph_rects)
         
-        # Fill background
-        pygame.draw.rect(self.screen, self.colors['light_blue'], rect)
-        
-        # Calculate cell size to fit in the given rectangle
-        cell_size = min(rect.width, rect.height) // env_state['size']
-        grid_width = cell_size * env_state['size']
-        grid_height = cell_size * env_state['size']
-        
-        # Center the grid in the rectangle
-        start_x = rect.x + (rect.width - grid_width) // 2
-        start_y = rect.y + (rect.height - grid_height) // 2
-        
-        # Draw grid lines
-        for i in range(env_state['size'] + 1):
-            # Vertical lines
-            x = start_x + i * cell_size
-            pygame.draw.line(self.screen, self.colors['gray'], 
-                           (x, start_y), (x, start_y + grid_height), 1)
-            # Horizontal lines
-            y = start_y + i * cell_size
-            pygame.draw.line(self.screen, self.colors['gray'], 
-                           (start_x, y), (start_x + grid_width, y), 1)
-        
-        # Draw visited cells (heat map)
-        visit_count = env_state.get('visit_count', {})
-        max_visits = max(visit_count.values()) if visit_count else 1
-        for pos, visits in visit_count.items():
-            row, col = pos
-            if visits > 0:
-                intensity = min(255, int(255 * visits / max_visits))
-                color = (255 - intensity//2, 255 - intensity//2, 255)
-                cell_rect = pygame.Rect(
-                    start_x + col * cell_size + 1,
-                    start_y + row * cell_size + 1,
-                    cell_size - 2,
-                    cell_size - 2
-                )
-                pygame.draw.rect(self.screen, color, cell_rect)
-                
-                # Draw visit count if cell is large enough
-                if cell_size > 30 and visits > 0:
-                    visit_text = self.fonts['small'].render(str(visits), True, self.colors['black'])
-                    text_rect = visit_text.get_rect(center=cell_rect.center)
-                    self.screen.blit(visit_text, text_rect)
-        
-        # Draw obstacles
-        obstacles = env_state.get('obstacles', set())
-        for obs_row, obs_col in obstacles:
-            cell_rect = pygame.Rect(
-                start_x + obs_col * cell_size,
-                start_y + obs_row * cell_size,
-                cell_size,
-                cell_size
-            )
-            pygame.draw.rect(self.screen, self.colors['red'], cell_rect)
-            
-            # Add 'X' if cell is large enough
-            if cell_size > 20:
-                x_text = self.fonts['medium'].render('X', True, self.colors['white'])
-                text_rect = x_text.get_rect(center=cell_rect.center)
-                self.screen.blit(x_text, text_rect)
-        
-        # Draw goal
-        goal_pos = env_state.get('goal_pos', (0, 0))
-        goal_row, goal_col = goal_pos
-        goal_rect = pygame.Rect(
-            start_x + goal_col * cell_size,
-            start_y + goal_row * cell_size,
-            cell_size,
-            cell_size
-        )
-        pygame.draw.rect(self.screen, self.colors['green'], goal_rect)
-        if cell_size > 20:
-            g_text = self.fonts['medium'].render('G', True, self.colors['white'])
-            text_rect = g_text.get_rect(center=goal_rect.center)
-            self.screen.blit(g_text, text_rect)
-        
-        # Draw agent
-        current_pos = env_state.get('current_pos', (0, 0))
-        agent_row, agent_col = current_pos
-        agent_rect = pygame.Rect(
-            start_x + agent_col * cell_size,
-            start_y + agent_row * cell_size,
-            cell_size,
-            cell_size
-        )
-        pygame.draw.rect(self.screen, self.colors['blue'], agent_rect)
-        if cell_size > 20:
-            a_text = self.fonts['medium'].render('A', True, self.colors['white'])
-            text_rect = a_text.get_rect(center=agent_rect.center)
-            self.screen.blit(a_text, text_rect)
+        if max_x > self.window_width or max_y > self.window_height:
+            print(f"⚠️ Layout validation: max_x={max_x}, max_y={max_y}, window={self.window_width}x{self.window_height}")
+            # Adjust window size if needed
+            self.window_width = max(self.window_width, max_x + self.spacing)
+            self.window_height = max(self.window_height, max_y + self.spacing)
+            print(f"🔧 Window size adjusted to: {self.window_width}x{self.window_height}")
     
     def _draw_info_panel(self, episode_info: Dict[str, Any], env_state: Dict[str, Any]):
         """Draw the episode information panel."""
@@ -248,21 +187,17 @@ class LiveTrainingVisualizer:
         title = self.fonts['large'].render("Episode Info", True, self.colors['black'])
         self.screen.blit(title, (self.info_panel_rect.x + 5, self.info_panel_rect.y + 5))
         
-        # Information items
-        y_offset = 30
-        line_height = 16
+        # Information items with better spacing
+        y_offset = 35
+        line_height = 18
         info_items = [
             f"Episode: {episode_info.get('episode', 'N/A')}",
             f"Step: {episode_info.get('step', 'N/A')}",
             f"Reward: {episode_info.get('total_reward', 0):.2f}",
             f"Epsilon: {episode_info.get('epsilon', 0):.3f}",
-            f"Buffer: {episode_info.get('buffer_size', 0)}",
             f"Success: {episode_info.get('successful_episodes', 0)}",
-            f"Visits: {len(env_state.get('visit_count', {})) if env_state else 0}",
             "",
-            f"Action: {episode_info.get('last_action', 'None')}",
-            "",
-            f"Status: {episode_info.get('result', 'Training...')}"
+            f"{episode_info.get('result', 'Training...')}"
         ]
         
         for item in info_items:
@@ -270,12 +205,13 @@ class LiveTrainingVisualizer:
                 text = self.fonts['small'].render(item, True, self.colors['black'])
                 self.screen.blit(text, (self.info_panel_rect.x + 5, self.info_panel_rect.y + y_offset))
             y_offset += line_height
+       
     
     def _create_matplotlib_surface(self, data: List[float], title: str, color: str, 
                                   width: int, height: int, y_label: str = "Value") -> pygame.Surface:
-        """Create a matplotlib plot as a pygame surface."""
+        """Create a matplotlib plot as a pygame surface with exact dimensions."""
         if not data or len(data) < 2:
-            # Create empty plot surface
+            # Create empty plot surface with exact dimensions
             surface = pygame.Surface((width, height))
             surface.fill(self.colors['white'])
             
@@ -287,7 +223,7 @@ class LiveTrainingVisualizer:
             surface.blit(no_data_text, (width//2 - 30, height//2))
             return surface
         
-        # Create matplotlib figure
+        # Create matplotlib figure with exact size in inches
         fig = plt.figure(figsize=(width/100, height/100), dpi=100)
         ax = fig.add_subplot(111)
         
@@ -329,6 +265,11 @@ class LiveTrainingVisualizer:
             raw_data = bytes(raw_data)
         
         surface = pygame.image.fromstring(raw_data, size, 'RGBA')
+        
+        # Ensure surface is exactly the requested size
+        if surface.get_size() != (width, height):
+            surface = pygame.transform.scale(surface, (width, height))
+        
         plt.close(fig)  # Clean up
         
         return surface
@@ -336,7 +277,7 @@ class LiveTrainingVisualizer:
     def render(self, episode_info: Dict[str, Any], training_data: Dict[str, Any], 
                env_state: Optional[Dict[str, Any]] = None) -> bool:
         """
-        Render the visualization window.
+        Render the visualization window with fixed sizing protection.
         
         Args:
             episode_info (Dict): Episode information (step, reward, epsilon, etc.)
@@ -350,62 +291,371 @@ class LiveTrainingVisualizer:
             if not self._running:
                 return False
             
-            # Handle pygame events
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
+            try:
+                # Check if pygame display is still valid
+                if not pygame.get_init() or pygame.display.get_surface() is None:
                     self._running = False
                     return False
-            
-            # Clear screen
-            self.screen.fill(self.colors['background'])
-            
-            # Draw grid environment
-            grid_render_func = self.grid_render_function or self._default_grid_render
-            grid_render_func(self.grid_rect, env_state)
-            
-            # Draw info panel
-            self._draw_info_panel(episode_info, env_state)
-            
-            # Draw training plots
-            if training_data:
-                plot_configs = [
-                    ('scores', "Episode Scores", 'blue', "Score"),
-                    ('losses', "Training Loss", 'red', "Loss"),
-                    ('epsilon', "Epsilon Decay", 'green', "Epsilon"),
-                    ('steps', "Episode Length", 'orange', "Steps")
-                ]
                 
-                for i, (data_key, title, color, y_label) in enumerate(plot_configs[:self.num_graphs]):
-                    if i < len(self.graph_rects):
-                        data = training_data.get(data_key, [])
-                        if data_key == 'losses':
-                            # Filter out zero losses for better visualization
-                            data = [l for l in data if l > 0]
-                        
-                        graph_surface = self._create_matplotlib_surface(
-                            data, title, color, 
-                            self.graph_rects[i].width, 
-                            self.graph_rects[i].height, 
-                            y_label
-                        )
-                        self.screen.blit(graph_surface, self.graph_rects[i])
-            
-            # Update display
-            pygame.display.flip()
-            self.clock.tick(30)  # 30 FPS
-            
-            return True
+                # Enforce fixed window size
+                self._enforce_fixed_window_size()
+                
+                # Handle pygame events - block all resize attempts
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT:
+                        self._running = False
+                        return False
+                    # Ignore all resize events completely
+                
+                # Clear screen with fixed background
+                self.screen.fill(self.colors['background'])
+                
+                # Draw grid environment using the provided render function
+                # Pass the current environment state to the render function
+                #if env_state:
+                #    self.grid_render_function(self.screen, self.grid_rect, self.colors, self.fonts, env_state)
+                #else:
+                self.grid_render_function(self.screen, self.grid_rect, self.colors, self.fonts)
+                
+                # Draw info panel
+                self._draw_info_panel(episode_info, env_state)
+                
+                # Draw training plots
+                if training_data:
+                    plot_configs = [
+                        ('scores', "Episode Scores", 'blue', "Score"),
+                        ('losses', "Training Loss", 'red', "Loss"),
+                        ('epsilon', "Epsilon Decay", 'green', "Epsilon"),
+                        ('steps', "Episode Length", 'orange', "Steps")
+                    ]
+                    
+                    for i, (data_key, title, color, y_label) in enumerate(plot_configs[:self.num_graphs]):
+                        if i < len(self.graph_rects):
+                            data = training_data.get(data_key, [])
+                            if data_key == 'losses':
+                                # Filter out zero losses for better visualization
+                                data = [l for l in data if l > 0]
+                            
+                            graph_surface = self._create_matplotlib_surface(
+                                data, title, color, 
+                                self.graph_rects[i].width, 
+                                self.graph_rects[i].height, 
+                                y_label
+                            )
+                            self.screen.blit(graph_surface, self.graph_rects[i])
+                
+                # Update display
+                pygame.display.flip()
+                self.clock.tick(30)  # 30 FPS
+                
+                return True
+                
+            except pygame.error as e:
+                print(f"🚫 Pygame error in render: {e}")
+                self._running = False
+                return False
+            except Exception as e:
+                print(f"🚫 Unexpected error in render: {e}")
+                self._running = False
+                return False
     
+    def start_async_demo_thread(self, agent_ref, training_status, training_data_ref=None):
+        """
+        Start the asynchronous demonstration thread.
+        
+        Args:
+            agent_ref: Dictionary containing 'agent' reference and 'episode' counter
+            training_status: Dictionary with 'running' flag to control the demo loop
+            env_class: Environment class to create demonstration environment (mandatory)
+            training_data_ref: Optional dictionary with training metrics for live plotting
+            
+        Returns:
+            threading.Thread: The started demo thread
+        """
+        import threading
+        
+        demo_thread = threading.Thread(
+            target=self.run_async_demo,
+            args=(agent_ref, training_status, training_data_ref),
+            daemon=True
+        )
+        demo_thread.start()
+        print("🎬 Async demonstration thread started by visualizer!")
+        return demo_thread
+    
+    def run_async_demo(self, agent_ref, training_status, training_data_ref=None):
+        """
+        Continuously demonstrate the agent's current policy in a separate thread during training.
+        
+        Args:
+            agent_ref: Dictionary containing 'agent' reference and 'episode' counter
+            training_status: Dictionary with 'running' flag to control the demo loop
+            training_data_ref: Optional dictionary with training metrics for live plotting
+            env_class: Environment class to create demonstration environment (mandatory)
+        """
+        if self.env_class is None:
+            raise ValueError("env_class parameter is mandatory and cannot be None")
+            
+        print("🎬 Starting continuous async demonstration thread...")
+        
+        # Create a separate environment for demonstrations
+        demo_env = self.env_class()
+        self.grid_render_function = demo_env.render_grid  # Use the environment's render function
+
+        demo_count = 0
+        
+        try:
+            while training_status['running'] and self.is_running():
+                try:
+                    # Get current agent and episode info
+                    current_agent = agent_ref['agent']
+                    current_episode = agent_ref['episode']
+                    
+                    if current_agent is None:
+                        # Wait a bit if no agent available yet
+                        time.sleep(0.5)
+                        continue
+                    
+                    demo_count += 1
+                    print(f"\n🎬 [DEMO #{demo_count}] Running async demo (Training Ep {current_episode})...")
+                    
+                    # Run the demonstration episode
+                    success = self._run_demo_episode(
+                        demo_env, current_agent, current_episode, 
+                        training_data_ref, training_status, demo_count
+                    )
+                    
+                    # Brief check if training is still running before starting next demo
+                    if not training_status['running'] or not self.is_running():
+                        break
+                        
+                except pygame.error as e:
+                    print(f"🚫 [DEMO] Pygame error in async demonstration: {e}")
+                    break
+                except Exception as e:
+                    print(f"🚫 [DEMO] Error in async demonstration: {e}")
+                    time.sleep(1.0)  # Wait before retrying
+        
+        except Exception as e:
+            print(f"🚫 [DEMO] Fatal error in async demonstration: {e}")
+        
+        finally:
+            # Close demo environment
+            demo_env.close()
+            print(f"🎬 Async demonstration thread stopped after {demo_count} demos.")
+    
+    def run_sync_demo(self, agent, training_data=None, episode_num=None):
+        """
+        Run a single synchronous demonstration of the agent's current policy.
+        
+        Args:
+            agent: The trained agent to demonstrate
+            env_class: Environment class to create demonstration environment (mandatory)
+            training_data: Optional training metrics for visualization
+            episode_num: Optional episode number for display
+            
+        Returns:
+            bool: Whether the demo completed successfully
+        """
+        if self.env_class is None:
+            raise ValueError("env_class parameter is mandatory and cannot be None")
+            
+        print("🎬 Running synchronous demonstration...")
+        
+        # Create a separate environment for demonstrations
+        demo_env = self.env_class()
+        self.grid_render_function = demo_env.render_grid  # Use the environment's render function
+        
+        # Create training status for the demo
+        training_status = {'running': True}
+        
+        try:
+            # Run the demonstration episode
+            success = self._run_demo_episode(
+                demo_env, agent, episode_num or 0, 
+                training_data, training_status, 1, 
+                is_sync=True
+            )
+            
+            # Wait for user to close the window
+            print("🎮 Demo complete! Close the visualization window to continue...")
+            while self.is_running():
+                try:
+                    for event in pygame.event.get():
+                        if event.type == pygame.QUIT:
+                            self._running = False
+                            break
+                    time.sleep(0.1)
+                except pygame.error as e:
+                    print(f"🚫 Pygame error in event loop: {e}")
+                    break
+                except Exception as e:
+                    print(f"🚫 Error in event loop: {e}")
+                    break
+                
+        except Exception as e:
+            print(f"🚫 Error in sync demonstration: {e}")
+            
+        finally:
+            demo_env.close()
+            self.close()
+            
+        return True
+    
+    def _run_demo_episode(self, demo_env, agent, episode_num, training_data_ref, training_status, demo_count, is_sync=False):
+        """
+        Common method to run a single demonstration episode.
+        
+        Args:
+            demo_env: Environment instance for demonstrations
+            agent: Agent to demonstrate
+            episode_num: Current episode number
+            training_data_ref: Training data for visualization
+            training_status: Status dictionary
+            demo_count: Demo counter for logging
+            is_sync: Whether this is a synchronous demo (allows manual window closing)
+            
+        Returns:
+            bool: Whether the demo was successful
+        """
+        # Run demonstration episode
+        state = demo_env.reset()
+        total_reward = 0
+        demo_steps = 0
+        max_steps = 20
+        
+        # Create episode info
+        episode_info = {
+            'episode': episode_num,
+            'step': 0,
+            'total_reward': 0.0,
+            'last_action': 'Starting Demo',
+            'epsilon': agent.epsilon,
+            'loss': 0.0,
+            'buffer_size': len(agent.replay_buffer) if hasattr(agent, 'replay_buffer') else 0,
+            'successful_episodes': training_status.get('successful_episodes', 0),
+            'result': 'Demonstrating current policy...'
+        }
+        
+        # Get current training data for visualization
+        current_training_data = None
+        if training_data_ref:
+            if isinstance(training_data_ref, dict):
+                current_training_data = {
+                    'scores': training_data_ref.get('scores', []).copy(),
+                    'losses': training_data_ref.get('losses', []).copy(),
+                    'epsilon': training_data_ref.get('epsilon', []).copy(),
+                    'steps': training_data_ref.get('steps', []).copy()
+                }
+            else:
+                current_training_data = training_data_ref
+        
+        # Environment state for visualization
+        env_state = {
+            'current_pos': demo_env.current_pos,
+            'goal_pos': demo_env.goal_pos,
+            'obstacles': demo_env.obstacles,
+            'visit_count': demo_env.visit_count,
+            'size': demo_env.size
+        }
+        
+        # Initial render
+        if not self.render(episode_info, current_training_data, env_state):
+            if is_sync:
+                return False
+            training_status['running'] = False
+            return False
+        
+        time.sleep(0.5)  # Brief pause to see initial state
+        
+        # Run episode
+        actions_names = ['Up', 'Right', 'Down', 'Left']
+        while demo_steps < max_steps:
+            # Agent acts greedily (no exploration)
+            action = agent.act(state, training=False)
+            
+            # Take action
+            state, reward, done, _ = demo_env.step(action)
+            total_reward += reward
+            demo_steps += 1
+            
+            # Update episode info
+            if done and reward > 5:
+                result_text = f"Step {demo_steps}: GOAL REACHED! (+{reward:.1f})"
+            elif done:
+                result_text = f"Step {demo_steps}: Episode ended ({reward:.1f})"
+            else:
+                result_text = f"Step {demo_steps}: {actions_names[action]}"
+            
+            episode_info.update({
+                'step': demo_steps,
+                'total_reward': total_reward,
+                'last_action': actions_names[action],
+                'result': result_text
+            })
+            
+            # Update environment state with current demo environment state
+            env_state.update({
+                'current_pos': demo_env.current_pos,
+                'goal_pos': demo_env.goal_pos,
+                'obstacles': demo_env.obstacles,
+                'visit_count': demo_env.visit_count,
+                'size': demo_env.size
+            })
+            
+            # Render with visualizer
+            if not self.render(episode_info, current_training_data, env_state):
+                if is_sync:
+                    return False
+                training_status['running'] = False
+                return False
+            
+            time.sleep(0.15)  # Step delay
+            
+            if done:
+                break
+        
+        # Show final result
+        success = total_reward > 5
+        final_result = f"Demo Complete! Score: {total_reward:.2f} - {'✅ SUCCESS!' if success else '❌ Failed'}"
+        episode_info.update({'result': final_result})
+        
+        # Final render - show result for a bit
+        for _ in range(15):  # Show result for ~0.5 seconds
+            if not self.render(episode_info, current_training_data, env_state):
+                if is_sync:
+                    return False
+                training_status['running'] = False
+                return False
+            time.sleep(0.033)
+        
+        print(f"🎬 [DEMO #{demo_count}] Episode {episode_num}: {total_reward:.2f} in {demo_steps} steps - {'✅' if success else '❌'}")
+        return success
+
     def close(self):
         """Close the visualizer and clean up resources."""
         with self._render_lock:
             self._running = False
-            pygame.quit()
-            print("🎨 LiveTrainingVisualizer closed.")
+            try:
+                if pygame.get_init() and pygame.display.get_surface() is not None:
+                    pygame.quit()
+                print("🎨 LiveTrainingVisualizer closed.")
+            except pygame.error as e:
+                print(f"🚫 Pygame error during close: {e}")
+            except Exception as e:
+                print(f"🚫 Error during close: {e}")
     
     def is_running(self) -> bool:
         """Check if the visualizer is still running."""
-        return self._running
+        if not self._running:
+            return False
+        
+        # Also check if pygame is still valid
+        try:
+            return pygame.get_init() and pygame.display.get_surface() is not None
+        except pygame.error:
+            self._running = False
+            return False
     
     def get_shared_objects(self) -> Dict[str, Any]:
         """
@@ -420,3 +670,20 @@ class LiveTrainingVisualizer:
             'colors': self.colors,
             'fonts': self.fonts
         }
+    
+    def _enforce_fixed_window_size(self):
+        """Ensure the window maintains its fixed size and cannot be resized."""
+        try:
+            current_size = self.screen.get_size()
+            if current_size != (self.window_width, self.window_height):
+                # Recreate the display with fixed size
+                self.screen = pygame.display.set_mode(
+                    (self.window_width, self.window_height), 
+                    pygame.DOUBLEBUF  # No RESIZABLE flag
+                )
+                print(f"🔒 Window size enforced: {self.window_width}x{self.window_height}")
+                return True
+            return False
+        except pygame.error as e:
+            print(f"🚫 Error enforcing window size: {e}")
+            return False

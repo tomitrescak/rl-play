@@ -2,7 +2,7 @@ from ddqn.environment import Environment
 import numpy as np
 import pygame
 
-class SimpleGridWorld:
+class SimpleGridWorld(Environment):
     """
     A simple grid world environment for learning DDQN with partial observability.
     
@@ -33,6 +33,8 @@ class SimpleGridWorld:
     
     def __init__(self, size=5, num_obstacles=4):
         """Initialize the grid world environment."""
+        super().__init__("SimpleGridWorld")  # Call parent constructor
+        
         self.size = size
         self.start_pos = (0, 0)
         self.goal_pos = (size-1, size-1)
@@ -242,7 +244,137 @@ class SimpleGridWorld:
         
         return np.array(state, dtype=np.float32)
     
+    @property
+    def observation_space_shape(self):
+        """Get the shape of the observation space."""
+        # State size: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs) = 12
+        return (len(self._get_state()),)
+    
+    @property
+    def action_space_size(self):
+        """Get the size of the action space."""
+        # 4 actions: Up, Right, Down, Left
+        return 4
     
     def close(self):
         """Close the pygame window."""
         pygame.quit()
+    
+    def render_grid(self, screen, rect, colors, fonts):
+        """
+        Render the SimpleGridWorld environment grid.
+        
+        Args:
+            screen: pygame screen surface
+            rect (pygame.Rect): Rectangle area to draw the grid in
+            colors (Dict): Color dictionary
+            fonts (Dict): Font dictionary
+        """
+        # Get current environment state
+        env_state = {
+            'current_pos': self.current_pos,
+            'goal_pos': self.goal_pos,
+            'obstacles': self.obstacles,
+            'visit_count': self.visit_count,
+            'size': self.size
+        }
+        
+        if not env_state:
+            # Draw placeholder
+            pygame.draw.rect(screen, colors['dark_gray'], rect)
+            text = fonts['medium'].render("Environment Loading...", True, colors['white'])
+            text_rect = text.get_rect(center=rect.center)
+            screen.blit(text, text_rect)
+            return
+        
+        # Fill background
+        pygame.draw.rect(screen, colors['light_blue'], rect)
+        
+        # Calculate cell size to fit in the given rectangle
+        cell_size = min(rect.width, rect.height) // env_state['size']
+        grid_width = cell_size * env_state['size']
+        grid_height = cell_size * env_state['size']
+        
+        # Center the grid in the rectangle
+        start_x = rect.x + (rect.width - grid_width) // 2
+        start_y = rect.y + (rect.height - grid_height) // 2
+        
+        # Draw grid lines
+        for i in range(env_state['size'] + 1):
+            # Vertical lines
+            x = start_x + i * cell_size
+            pygame.draw.line(screen, colors['gray'], 
+                           (x, start_y), (x, start_y + grid_height), 1)
+            # Horizontal lines
+            y = start_y + i * cell_size
+            pygame.draw.line(screen, colors['gray'], 
+                           (start_x, y), (start_x + grid_width, y), 1)
+        
+        # Draw visited cells (heat map)
+        visit_count = env_state.get('visit_count', {})
+        max_visits = max(visit_count.values()) if visit_count else 1
+        for pos, visits in visit_count.items():
+            row, col = pos
+            if visits > 0:
+                intensity = min(255, int(255 * visits / max_visits))
+                color = (255 - intensity//2, 255 - intensity//2, 255)
+                cell_rect = pygame.Rect(
+                    start_x + col * cell_size + 1,
+                    start_y + row * cell_size + 1,
+                    cell_size - 2,
+                    cell_size - 2
+                )
+                pygame.draw.rect(screen, color, cell_rect)
+                
+                # Draw visit count if cell is large enough
+                if cell_size > 30 and visits > 0:
+                    visit_text = fonts['small'].render(str(visits), True, colors['black'])
+                    text_rect = visit_text.get_rect(center=cell_rect.center)
+                    screen.blit(visit_text, text_rect)
+        
+        # Draw obstacles
+        obstacles = env_state.get('obstacles', set())
+        for obs_row, obs_col in obstacles:
+            cell_rect = pygame.Rect(
+                start_x + obs_col * cell_size,
+                start_y + obs_row * cell_size,
+                cell_size,
+                cell_size
+            )
+            pygame.draw.rect(screen, colors['red'], cell_rect)
+            
+            # Add 'X' if cell is large enough
+            if cell_size > 20:
+                x_text = fonts['medium'].render('X', True, colors['white'])
+                text_rect = x_text.get_rect(center=cell_rect.center)
+                screen.blit(x_text, text_rect)
+        
+        # Draw goal
+        goal_pos = env_state.get('goal_pos', (0, 0))
+        goal_row, goal_col = goal_pos
+        goal_rect = pygame.Rect(
+            start_x + goal_col * cell_size,
+            start_y + goal_row * cell_size,
+            cell_size,
+            cell_size
+        )
+        pygame.draw.rect(screen, colors['green'], goal_rect)
+        if cell_size > 20:
+            g_text = fonts['medium'].render('G', True, colors['white'])
+            text_rect = g_text.get_rect(center=goal_rect.center)
+            screen.blit(g_text, text_rect)
+        
+        # Draw agent
+        current_pos = env_state.get('current_pos', (0, 0))
+        agent_row, agent_col = current_pos
+        agent_rect = pygame.Rect(
+            start_x + agent_col * cell_size,
+            start_y + agent_row * cell_size,
+            cell_size,
+            cell_size
+        )
+        pygame.draw.rect(screen, colors['blue'], agent_rect)
+        if cell_size > 20:
+            a_text = fonts['medium'].render('A', True, colors['white'])
+            text_rect = a_text.get_rect(center=agent_rect.center)
+            screen.blit(a_text, text_rect)

@@ -475,168 +475,6 @@ class SimpleDDQNAgent:
 
 
 
-def parallel_demonstrate_agent(agent_ref, training_status, training_data_ref=None):
-    """
-    Continuously demonstrate the agent's current policy in a separate thread during training.
-    Uses the new LiveTrainingVisualizer for cleaner visualization.
-    
-    Args:
-        agent_ref: Dictionary containing 'agent' reference and 'episode' counter
-        training_status: Dictionary with 'running' flag to control the demo loop
-        training_data_ref: Optional dictionary with training metrics for live plotting
-    """
-    print("🎬 Starting continuous parallel demonstration thread...")
-    
-    # Create a separate environment for demonstrations
-    demo_env = SimpleGridWorld()
-    demo_count = 0
-    
-    # Initialize the live visualizer if training data is provided
-    visualizer = None
-    if training_data_ref:
-        try:
-            visualizer = LiveTrainingVisualizer(
-                num_graphs=4, 
-                grid_size=demo_env.size
-            )
-            print(f"🎨 Live visualizer initialized successfully!")
-        except Exception as e:
-            print(f"⚠️ Could not initialize live visualizer: {e}")
-            visualizer = None
-    
-    while training_status['running']:
-        try:
-            # Get current agent and episode info
-            current_agent = agent_ref['agent']
-            current_episode = agent_ref['episode']
-            
-            if current_agent is None:
-                # Wait a bit if no agent available yet
-                time.sleep(0.5)
-                continue
-            
-            demo_count += 1
-            print(f"\n🎬 [DEMO #{demo_count}] Running continuous demo (Training Ep {current_episode})...")
-            
-            # Run demonstration episode with visualizer
-            state = demo_env.reset()
-            total_reward = 0
-            demo_steps = 0
-            max_steps = 20
-            
-            # Create episode info
-            episode_info = {
-                'episode': f"LIVE Demo #{demo_count} (Ep {current_episode})",
-                'step': 0,
-                'total_reward': 0.0,
-                'last_action': 'Starting Demo',
-                'epsilon': current_agent.epsilon,
-                'loss': 0.0,
-                'buffer_size': len(current_agent.replay_buffer),
-                'successful_episodes': training_status.get('successful_episodes', 0),
-                'result': 'Demonstrating current policy...'
-            }
-            
-            # Get current training data for visualization
-            current_training_data = None
-            if training_data_ref:
-                current_training_data = {
-                    'scores': training_data_ref.get('scores', []).copy(),
-                    'losses': training_data_ref.get('losses', []).copy(),
-                    'epsilon': training_data_ref.get('epsilon', []).copy(),
-                    'steps': training_data_ref.get('steps', []).copy()
-                }
-            
-            # Environment state for visualization
-            env_state = {
-                'current_pos': demo_env.current_pos,
-                'goal_pos': demo_env.goal_pos,
-                'obstacles': demo_env.obstacles,
-                'visit_count': demo_env.visit_count,
-                'size': demo_env.size
-            }
-            
-            # Initial render
-            if visualizer:
-                if not visualizer.render(episode_info, current_training_data, env_state):
-                    break
-            
-            time.sleep(0.5)  # Brief pause to see initial state
-            
-            # Run episode
-            while demo_steps < max_steps:
-                # Agent acts greedily (no exploration)
-                action = current_agent.act(state, training=False)
-                actions_names = ['Up', 'Right', 'Down', 'Left']
-                
-                # Take action
-                state, reward, done, _ = demo_env.step(action)
-                total_reward += reward
-                demo_steps += 1
-                
-                # Update episode info
-                if done and reward > 5:
-                    result_text = f"Step {demo_steps}: GOAL REACHED! (+{reward:.1f})"
-                elif done:
-                    result_text = f"Step {demo_steps}: Episode ended ({reward:.1f})"
-                else:
-                    result_text = f"Step {demo_steps}: {actions_names[action]}"
-                
-                episode_info.update({
-                    'step': demo_steps,
-                    'total_reward': total_reward,
-                    'last_action': actions_names[action],
-                    'result': result_text
-                })
-                
-                # Update environment state
-                env_state.update({
-                    'current_pos': demo_env.current_pos,
-                    'visit_count': demo_env.visit_count
-                })
-                
-                # Render with visualizer
-                if visualizer:
-                    if not visualizer.render(episode_info, current_training_data, env_state):
-                        training_status['running'] = False
-                        break
-                
-                time.sleep(0.15)  # Step delay
-                
-                if done:
-                    break
-            
-            # Show final result
-            success = total_reward > 5
-            final_result = f"Demo Complete! Score: {total_reward:.2f} - {'✅ SUCCESS!' if success else '❌ Failed'}"
-            episode_info.update({'result': final_result})
-            
-            # Final render
-            if visualizer:
-                for _ in range(15):  # Show result for ~0.5 seconds
-                    if not visualizer.render(episode_info, current_training_data, env_state):
-                        training_status['running'] = False
-                        break
-                    time.sleep(0.033)
-            
-            print(f"🎬 [DEMO #{demo_count}] Training Ep {current_episode}: {total_reward:.2f} in {demo_steps} steps - {'✅' if success else '❌'}")
-            
-            # Brief check if training is still running before starting next demo
-            if not training_status['running']:
-                break
-            
-        except Exception as e:
-            print(f"🚫 [DEMO] Error in demonstration: {e}")
-            time.sleep(1.0)  # Wait before retrying
-    
-    # Clean up visualizer
-    if visualizer:
-        visualizer.close()
-    
-    # Close demo environment
-    demo_env.close()
-    print(f"🎬 Continuous parallel demonstration thread stopped after {demo_count} demos.")
-
 
 def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=True, enable_live_plots=True):
     """
@@ -674,6 +512,7 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     
     # Setup for parallel demonstration
     demo_thread = None
+    visualizer = None
     if enable_parallel_demo:
         # Shared references for the demo thread
         agent_ref = {'agent': agent, 'episode': 0}
@@ -682,16 +521,25 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
         # Share training data for live demo plots (only if live plots enabled)
         training_data_ref = plot_data if enable_live_plots else None
         
-        # Start the continuous parallel demonstration thread
-        demo_thread = threading.Thread(
-            target=parallel_demonstrate_agent,
-            args=(agent_ref, training_status, training_data_ref),
-            daemon=True
-        )
-        demo_thread.start()
-        print("🎬 Continuous parallel demonstration thread started!")
-        if enable_live_plots:
-            print("📈 Live plots will be shown in the visualizer window!")
+        # Create visualizer and start the continuous parallel demonstration thread
+        if enable_live_plots and training_data_ref:
+            try:
+                # Create a demo environment to get the render function
+                
+                visualizer = LiveTrainingVisualizer(
+                    environment=SimpleGridWorld,
+                    num_graphs=4, 
+                    grid_size=env.size,
+                )
+                demo_thread = visualizer.start_async_demo_thread(
+                    agent_ref, training_status, training_data_ref
+                )
+                print("🎬 Live visualization with async demonstration started!")
+            except Exception as e:
+                print(f"⚠️ Could not start live visualization: {e}")
+                visualizer = None
+        else:
+            print("📈 Live plots disabled or no training data provided")
     
     # Training loop with multiple stopping conditions
     start_time = time.time()
@@ -785,10 +633,11 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
             break
     
     # Stop parallel demonstration thread if running
-    if enable_parallel_demo and demo_thread:
+    if enable_parallel_demo and demo_thread and visualizer:
         print("🎬 Stopping parallel demonstration...")
         training_status['running'] = False
         demo_thread.join(timeout=5.0)  # Wait up to 5 seconds for thread to finish
+        visualizer.close()
         print("🎬 Parallel demonstration stopped.")
     
     print(f"\n🎉 Training completed!")
@@ -856,18 +705,14 @@ def main():
             enable_live_plots=True      # Enable live training visualization
         )
         
-        # Final demonstration using the same visualizer logic
+        # Final demonstration using the new synchronous visualizer method
         print("\n🧪 Final demonstration of trained agent...")
         env = SimpleGridWorld()
         successful_episodes = sum(1 for score in scores if score > 5)
         
-        # Run one final demo using the same parallel demonstration logic
-        print("🎮 Running final demo with visualizer...")
+        # Run final demo using the synchronous visualizer method
+        print("🎮 Running final demo with synchronous visualizer...")
         try:
-            # Setup for final demo (reusing parallel demo logic)
-            agent_ref = {'agent': agent, 'episode': len(scores)}
-            training_status = {'running': True, 'successful_episodes': successful_episodes}
-            
             # Prepare final training data
             final_training_data = {
                 'scores': scores.copy(),
@@ -876,31 +721,50 @@ def main():
                 'steps': list(range(len(scores)))
             }
             
-            # Run one demo using the existing function
-            parallel_demonstrate_agent(agent_ref, training_status, final_training_data)
+            # Create demo environment and visualizer for final demo
+            final_visualizer = LiveTrainingVisualizer(
+                environment=SimpleGridWorld,
+                num_graphs=4, 
+                grid_size=env.size
+            )
+            
+            # Run synchronous demo (will wait for user to close window)
+            final_visualizer.run_sync_demo(
+                agent,
+                final_training_data, 
+                len(scores)
+            )
+            
+            print("✅ Final demonstration completed!")
             
         except Exception as e:
             print(f"⚠️ Could not run final demo with visualizer: {e}")
             print("🎮 Running text-only final demo...")
             # Fallback to simple text demo
-            state = env.reset()
-            total_reward = 0
-            demo_steps = 0
-            actions_names = ['Up', 'Right', 'Down', 'Left']
-            
-            while demo_steps < 15:
-                action = agent.act(state, training=False)
-                state, reward, done, _ = env.step(action)
-                total_reward += reward
-                demo_steps += 1
-                print(f"Step {demo_steps}: {actions_names[action]} -> Reward: {reward:.1f}")
-                if done:
-                    break
-            
-            success = total_reward > 5
-            print(f"📊 Final Demo Result: {total_reward:.2f} in {demo_steps} steps - {'✅ SUCCESS' if success else '❌ FAILED'}")
+            try:
+                state = env.reset()
+                total_reward = 0
+                demo_steps = 0
+                actions_names = ['Up', 'Right', 'Down', 'Left']
+                
+                while demo_steps < 15:
+                    action = agent.act(state, training=False)
+                    state, reward, done, _ = env.step(action)
+                    total_reward += reward
+                    demo_steps += 1
+                    print(f"Step {demo_steps}: {actions_names[action]} -> Reward: {reward:.1f}")
+                    if done:
+                        break
+                
+                success = total_reward > 5
+                print(f"📊 Final Demo Result: {total_reward:.2f} in {demo_steps} steps - {'✅ SUCCESS' if success else '❌ FAILED'}")
+            except Exception as fallback_e:
+                print(f"⚠️ Even text demo failed: {fallback_e}")
         
-        env.close()
+        try:
+            env.close()
+        except Exception as e:
+            print(f"⚠️ Error closing environment: {e}")
         
         # Training results visualization
         print("\n📊 Training results were shown live during parallel demonstrations")

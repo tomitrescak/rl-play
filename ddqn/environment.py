@@ -40,7 +40,7 @@ class Environment(ABC):
         pass
     
     @abstractmethod
-    def render(self, mode: str = 'human') -> Optional[np.ndarray]:
+    def render_grid(self, screen, rect, colors, fonts):
         """
         Render the environment.
         
@@ -73,6 +73,11 @@ class Environment(ABC):
     def done(self) -> bool:
         """Check if episode is done."""
         return self._done
+    
+    @done.setter
+    def done(self, value: bool):
+        """Set episode done status."""
+        self._done = value
     
     @property
     def info(self) -> Dict[str, Any]:
