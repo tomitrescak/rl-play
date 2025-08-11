@@ -53,6 +53,8 @@ class LiveTrainingVisualizer:
         self.graph_width = 350  # Increased width to match info panel
         self.graph_height = 150  
         self.spacing = 20
+
+        self.demo_thread: threading.Thread | None = None
         
         # Calculate required dimensions more accurately
         right_panel_width = max(self.info_panel_width, self.graph_width)
@@ -194,16 +196,21 @@ class LiveTrainingVisualizer:
             f"Step: {episode_info.get('step', 'N/A')}",
             f"Reward: {episode_info.get('total_reward', 0):.2f}",
             f"Epsilon: {episode_info.get('epsilon', 0):.3f}",
-            f"Success: {episode_info.get('successful_episodes', 0)}",
+            f"Total Success: {episode_info.get('successful_episodes', 0)}",
+            f"Last 50: {episode_info.get('last_50', 0)}",
+            f"Last 20: {episode_info.get('last_20', 0)}",
             "",
-            f"{episode_info.get('result', 'Training...')}"
+            
         ]
         
         for item in info_items:
             if item:  # Skip empty strings
-                text = self.fonts['small'].render(item, True, self.colors['black'])
+                text = self.fonts['large'].render(item, True, self.colors['black'])
                 self.screen.blit(text, (self.info_panel_rect.x + 5, self.info_panel_rect.y + y_offset))
             y_offset += line_height
+
+        text = self.fonts['medium'].render(f"{episode_info.get('result', 'Training...')}", True, self.colors['black'])
+        self.screen.blit(text, (self.info_panel_rect.x + 5, self.info_panel_rect.y + y_offset))
        
     
     def _create_matplotlib_surface(self, data: List[float], title: str, color: str, 
@@ -373,14 +380,19 @@ class LiveTrainingVisualizer:
         """
         import threading
         
-        demo_thread = threading.Thread(
+        self.demo_thread = threading.Thread(
             target=self.run_async_demo,
             args=(env, agent_ref, training_status, training_data_ref),
             daemon=True
         )
-        demo_thread.start()
+        self.demo_thread.start()
         print("🎬 Async demonstration thread started by visualizer!")
-        return demo_thread
+        return self.demo_thread
+    
+    def stop(self):
+        """Stop the visualizer and close the pygame window."""
+        with self._render_lock:
+            self._running = False
     
     def run_async_demo(self, env_init: Environment, agent_ref, training_status, training_data_ref=None):
         """
@@ -440,10 +452,11 @@ class LiveTrainingVisualizer:
         
         finally:
             # Close demo environment
-            demo_env.close()
+            # self.close()
             print(f"🎬 Async demonstration thread stopped after {demo_count} demos.")
-    
-    def run_sync_demo(self, demo_env: Environment, agent, training_data=None, episode_num=None, close=False, max_steps=20):
+            self.close()
+
+    def run_sync_demo(self, demo_env: Environment, agent, training_data=None, episode_num=None, close=False, max_steps=20, training_status={'running': True, 'successful_episodes': []}):
         """
         Run a single synchronous demonstration of the agent's current policy.
         
@@ -460,14 +473,10 @@ class LiveTrainingVisualizer:
             raise ValueError("env parameter is mandatory and cannot be None")
 
         demo_env.reset();   
-        print("🎬 Running synchronous demonstration...")
         
         # Create a separate environment for demonstrations
         
         self.grid_render_function = demo_env.render_grid  # Use the environment's render function
-        
-        # Create training status for the demo
-        training_status = {'running': True}
         
         try:
             # Run the demonstration episode
@@ -477,6 +486,9 @@ class LiveTrainingVisualizer:
                 is_sync=True,
                 max_steps=max_steps
             )
+            
+            result = 1 if success else 0
+            training_status['successful_episodes'].append(result)
             
             # # Wait for user to close the window
             # print("🎮 Demo complete! Close the visualization window to continue...")
@@ -499,9 +511,7 @@ class LiveTrainingVisualizer:
             
         finally:
             if close:
-                demo_env.close()
                 self.close()
-            
         return True
     
     def _run_demo_episode(self, demo_env, agent, episode_num, training_data_ref, training_status, demo_count, is_sync=False, max_steps=20):
@@ -526,6 +536,7 @@ class LiveTrainingVisualizer:
         demo_steps = 0
         
         # Create episode info
+        successful_episodes = training_status.get('successful_episodes', [])
         episode_info = {
             'episode': episode_num,
             'step': 0,
@@ -534,7 +545,9 @@ class LiveTrainingVisualizer:
             'epsilon': agent.epsilon,
             'loss': 0.0,
             'buffer_size': len(agent.replay_buffer) if hasattr(agent, 'replay_buffer') else 0,
-            'successful_episodes': training_status.get('successful_episodes', 0),
+            "successful_episodes": f"{np.sum(successful_episodes):.0f}",
+            "last_50": f"{np.sum(successful_episodes[-50:]):.0f} / 50 ({np.mean(successful_episodes[-50:]) * 100:.1f}%)",
+            "last_20": f"{np.sum(successful_episodes[-20:]):.0f} / 20 ({np.mean(successful_episodes[-20:]) * 100:.1f}%)",
             'result': 'Demonstrating current policy...'
         }
         

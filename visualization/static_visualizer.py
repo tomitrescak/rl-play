@@ -14,16 +14,22 @@ def visualize_loaded_model(model_path):
     """
     print(f"🎮 Loading model from: {model_path}")
 
+    config = {
+        "steps_per_episode": 20,
+        "grid_size": 10,
+        "num_obstacles": 10,
+    }
+
 
     keras.config.enable_unsafe_deserialization()
     
     # Initialize environment
-    env = SimpleGridWorld(size=10, num_obstacles=10)
+    env = SimpleGridWorld(size=config["grid_size"], num_obstacles=config["num_obstacles"])
     
     # Create agent with same configuration as training
     agent = SimpleDDQNAgent(
-        state_size=12, 
-        action_size=4, 
+        state_size=env.observation_space_shape[0], 
+        action_size=env.action_space_size, 
         learning_rate=0.003, 
         grid_size=env.size,
         environment=env,
@@ -63,21 +69,27 @@ def visualize_loaded_model(model_path):
     try:
         # Create dummy training data for the visualizer
         dummy_training_data = {
-            'scores': [10.0],  # Dummy score to show the agent is trained
-            'losses': [0.1],   # Dummy loss
-            'epsilon': [0.01], # Low epsilon indicates trained agent
-            'steps': [10]      # Dummy step count
+            'scores': [],  # Dummy score to show the agent is trained
+            'losses': [],   # Dummy loss
+            'epsilon': [], # Low epsilon indicates trained agent
+            'steps': []      # Dummy step count
+            
         }
-        
-        # Run synchronous demonstration (blocks until window is closed)
+
+        training_status = {'running': True, 'successful_episodes': []}
+        episode_num = 1
+        # Run synchronous demonstration      
+
         while True:
             visualizer.run_sync_demo(
                 env,
                 agent=agent,
                 training_data=dummy_training_data,
-                episode_num="final",
-                max_steps=100
+                training_status=training_status,
+                episode_num=episode_num,
+                max_steps=config["steps_per_episode"],
             )
+            episode_num += 1
             time.sleep(1)  # Small delay to prevent busy-waiting
         
         print("✅ Visualization completed!")

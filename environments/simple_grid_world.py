@@ -2,6 +2,8 @@ from ddqn.environment import Environment
 import numpy as np
 import pygame
 
+from utils.console_dashboard import episode_message, startup_message
+
 class SimpleGridWorld(Environment):
     """
     A simple grid world environment for learning DDQN with partial observability.
@@ -31,7 +33,7 @@ class SimpleGridWorld(Environment):
       * At goal position: +0.4, at furthest corner: +0.0
     """
     
-    def __init__(self, size=5, num_obstacles=4):
+    def __init__(self, name="", size=5, num_obstacles=4):
         """Initialize the grid world environment."""
         super().__init__("SimpleGridWorld")  # Call parent constructor
         
@@ -39,6 +41,8 @@ class SimpleGridWorld(Environment):
         self.start_pos = (0, 0)
         self.goal_pos = (size-1, size-1)
         self.num_obstacles = num_obstacles
+        self.count = 0
+        self.name = name
         
         # Generate random obstacle positions
         self.obstacles = self._generate_random_obstacles()
@@ -69,11 +73,10 @@ class SimpleGridWorld(Environment):
             'gray': (128, 128, 128),    # Grid lines
             'light_blue': (173, 216, 230)  # Background
         }
-        
-        print("🌍 SimpleGridWorld Environment Created!")
-        print(f"📍 Start: {self.start_pos}, Goal: {self.goal_pos}")
-        print(f"🚧 Obstacles: {self.obstacles}")
-        print("🎮 Pygame window opened for visualization")
+        startup_message(f"{self.name}🌍 SimpleGridWorld Environment Created!")
+        startup_message(f"{self.name}📍 Start: {self.start_pos}, Goal: {self.goal_pos}")
+        startup_message(f"{self.name}🚧 Obstacles: {self.obstacles}")
+        startup_message(f"{self.name}🎮 Pygame window opened for visualization")
     
     def _generate_random_obstacles(self):
         """
@@ -128,8 +131,10 @@ class SimpleGridWorld(Environment):
         Returns:
             tuple: (next_state, reward, done, info)
         """
+        info = { "success": False }
+        
         if self.done:
-            return self._get_state(), 0, True, {}
+            return self._get_state(), 0, True, info
         
         # Store previous position for distance calculation
         prev_pos = self.current_pos
@@ -181,18 +186,20 @@ class SimpleGridWorld(Environment):
             if new_pos == self.goal_pos:
                 reward = 10.0  # Big reward for reaching goal!
                 self.done = True
-                print("🎉 Goal reached!")
+                info["success"] = True
+                self.count += 1
+                episode_message(f"{self.name}🎉 Goal reached!: {self.count}" )
             elif new_pos in self.obstacles:
                 reward = -5.0  # Penalty for hitting obstacle
                 self.done = True
-                print("💥 Hit obstacle!")
+                episode_message(f"{self.name}💥 Hit obstacle!")
             else:
                 reward = -0.01  # Small penalty to encourage efficiency
             
             # Add distance reward and visit penalty to main reward
             reward += distance_reward + visit_penalty
         
-        return self._get_state(), reward, self.done, {}
+        return self._get_state(), reward, self.done, info
     
     def _get_state(self):
         """
@@ -302,7 +309,8 @@ class SimpleGridWorld(Environment):
     
     def close(self):
         """Close the pygame window."""
-        pygame.quit()
+        # pygame.quit()
+        pass
     
     def render_grid(self, screen, rect, colors, fonts):
         """
