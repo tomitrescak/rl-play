@@ -35,6 +35,9 @@ from typing import Dict, Any, List, Optional, Tuple
 # Import replay buffer from main framework
 from ddqn.replay import ReplayBuffer
 
+# Import shared Network class
+from ddqn.network import Network
+
 # Import SimpleGridWorld environment
 from environments.simple_grid_world import SimpleGridWorld
 
@@ -68,179 +71,6 @@ def configure_simple_gpu():
 # Configure GPU at startup
 GPU_ENABLED = configure_simple_gpu()
 
-
-
-class SimpleDQNNetwork:
-    """
-    A Dense Dueling Deep Q-Network for learning state-action values.
-    
-    This neural network takes a local state view as input and outputs Q-values for all actions.
-    Uses a dueling architecture with separate value and advantage streams, plus batch normalization
-    and dropout for improved training stability and generalization.
-    
-    Architecture inspired by the main DDQN framework:
-    - Dense layers with batch normalization and dropout
-    - Dueling architecture: V(s) + A(s,a) - mean(A(s,a))
-    - Suitable for vector/tabular state representations
-    
-    The state contains local obstacle and goal visibility information in a 3x3 area around the agent.
-    The Q-value represents the expected future reward for taking an action in a state.
-    """
-    
-    def __init__(self, state_size, action_size, learning_rate=0.001, dueling=True, hidden_layers=[128, 64]):
-        """
-        Initialize the DQN with dueling architecture.
-        
-        Args:
-            state_size (int): Size of the state space
-            action_size (int): Number of possible actions
-            learning_rate (float): Learning rate for training
-            dueling (bool): Whether to use dueling architecture
-            hidden_layers (list): List of hidden layer sizes
-        """
-        self.state_size = state_size
-        self.action_size = action_size
-        self.learning_rate = learning_rate
-        self.dueling = dueling
-        self.hidden_layers = hidden_layers
-        
-        # Build the neural network
-        self.model = self._build_model()
-        print(f"🧮 Dense Dueling DQN Network created!")
-        print(f"📊 State size: {state_size}, Action size: {action_size}")
-        print(f"🎯 Learning rate: {learning_rate}")
-        print(f"🔀 Dueling architecture: {dueling}")
-        print(f"🏗️  Hidden layers: {hidden_layers}")
-        print(f"📦 Total parameters: {self.model.count_params():,}")
-        if GPU_ENABLED:
-            print(f"🚀 Network will use GPU acceleration")
-        else:
-            print(f"💻 Network using CPU")
-    
-    def _build_model(self):
-        """
-        Build the neural network architecture with dueling streams.
-        
-        Architecture (inspired by ddqn/network.py):
-        - Input layer: state_size neurons (local view: obstacles + goal visibility)
-        - Hidden layers with batch normalization and dropout
-        - Dueling streams:
-          * Value stream: V(s) - estimates value of being in state s
-          * Advantage stream: A(s,a) - estimates advantage of each action
-        - Output: Q(s,a) = V(s) + A(s,a) - mean(A(s,a))
-        """
-        # Input layer
-        inputs = keras.Input(shape=(self.state_size,))
-        x = inputs
-        
-        # Hidden layers with batch normalization and dropout
-        for units in self.hidden_layers:
-            x = keras.layers.Dense(units, activation='relu')(x)
-            # x = keras.layers.BatchNormalization()(x)
-            # x = keras.layers.Dropout(0.2)(x)
-        
-        if self.dueling:
-            # Dueling architecture - separate value and advantage streams
-            
-            # Value stream: estimates V(s)
-            value_stream = keras.layers.Dense(128, activation='relu')(x)
-            # value_stream = keras.layers.BatchNormalization()(value_stream)
-            # value_stream = keras.layers.Dropout(0.1)(value_stream)
-            value_stream = keras.layers.Dense(1, name='value')(value_stream)
-            
-            # Advantage stream: estimates A(s,a) 
-            advantage_stream = keras.layers.Dense(128, activation='relu')(x)
-            # advantage_stream = keras.layers.BatchNormalization()(advantage_stream)
-            # advantage_stream = keras.layers.Dropout(0.1)(advantage_stream)
-            advantage_stream = keras.layers.Dense(self.action_size, name='advantage')(advantage_stream)
-            
-            # Combine streams: Q(s,a) = V(s) + (A(s,a) - mean(A(s,a)))
-            # This forces the advantage function to have zero advantage at the mean action
-            advantage_mean = keras.layers.Lambda(
-                lambda x: tf.reduce_mean(x, axis=1, keepdims=True)
-            )(advantage_stream)
-            
-            outputs = keras.layers.Add()([
-                value_stream, 
-                keras.layers.Subtract()([advantage_stream, advantage_mean])
-            ])
-        else:
-            # Standard DQN architecture
-            outputs = keras.layers.Dense(self.action_size, activation='linear', name='q_values')(x)
-        
-        model = keras.Model(inputs=inputs, outputs=outputs)
-        
-        # Compile the model with Mean Squared Error loss
-        model.compile(
-            optimizer=keras.optimizers.Adam(learning_rate=self.learning_rate),
-            loss=tf.keras.losses.Huber(),  # Huber loss for regression
-            metrics=['mae'],  # Track mean absolute error as well
-            run_eagerly=False  # Ensure graph mode for better GPU performance
-        )
-        
-        return model
-    
-    def predict(self, state):
-        """
-        Predict Q-values for a given state.
-        
-        Args:
-            state: Input state
-            
-        Returns:
-            Q-values for all actions
-        """
-        # Ensure state is in correct shape (batch_size, state_size)
-        if len(state.shape) == 1:
-            state = state.reshape(1, -1)
-        return self.model.predict(state, verbose=0)
-    
-    def train(self, states, targets):
-        """
-        Train the network on a batch of states and target Q-values.
-        
-        Args:
-            states: Batch of states
-            targets: Target Q-values
-            
-        Returns:
-            Training loss
-        """
-        # Use fit instead of train_on_batch for better GPU utilization
-        history = self.model.fit(
-            states, 
-            targets, 
-            epochs=1,
-            verbose=0,
-            batch_size=len(states)  # Process entire batch at once
-        )
-        return history.history['loss'][0]
-    
-    def copy_weights_from(self, other_network):
-        """Copy weights from another network (hard update)."""
-        self.model.set_weights(other_network.model.get_weights())
-    
-    def soft_update_from(self, other_network, tau):
-        """
-        Soft update of network weights using tau parameter.
-        
-        Args:
-            other_network: Source network to copy weights from
-            tau (float): Soft update parameter (0 < tau <= 1)
-                        tau = 1 is equivalent to hard copy
-                        tau = 0.001 means 0.1% of source weights are copied
-        """
-        target_weights = self.model.get_weights()
-        source_weights = other_network.model.get_weights()
-        
-        # Soft update: target = (1 - tau) * target + tau * source
-        updated_weights = []
-        for target_weight, source_weight in zip(target_weights, source_weights):
-            updated_weight = (1 - tau) * target_weight + tau * source_weight
-            updated_weights.append(updated_weight)
-        
-        self.model.set_weights(updated_weights)
-        
 
 class SimpleDDQNAgent:
     """
@@ -294,24 +124,28 @@ class SimpleDDQNAgent:
         self.training_step = 0
         self.step_count = 0        # Count all environment steps
         
-        # Neural networks - using dense dueling architecture
-        self.main_network = SimpleDQNNetwork(
-            state_size, 
-            action_size, 
-            learning_rate,
+        # Neural networks - using shared Network class with dense dueling architecture
+        self.main_network = Network(
+            input_shape=(state_size,),
+            output_size=action_size,
+            hidden_layers=[128, 64],  # Larger networks for better learning
+            learning_rate=learning_rate,
+            network_type='dense',
             dueling=True,
-            hidden_layers=[128, 64]  # Larger networks for better learning
+            use_gpu=GPU_ENABLED
         )
-        self.target_network = SimpleDQNNetwork(
-            state_size, 
-            action_size, 
-            learning_rate,
+        self.target_network = Network(
+            input_shape=(state_size,),
+            output_size=action_size,
+            hidden_layers=[128, 64],  # Same architecture for target network
+            learning_rate=learning_rate,
+            network_type='dense',
             dueling=True,
-            hidden_layers=[128, 64]  # Same architecture for target network
+            use_gpu=GPU_ENABLED
         )
         
         # Initialize target network with same weights as main network
-        self.target_network.copy_weights_from(self.main_network)
+        self.target_network.hard_update(self.main_network)
         
         # Experience replay buffer (smaller capacity for simple environment)
         self.replay_buffer = ReplayBuffer(capacity=2000, prioritized=True)
@@ -368,7 +202,12 @@ class SimpleDDQNAgent:
             action = random.choice(valid_actions)
         else:
             # Exploit: choose valid action with highest Q-value
-            q_values = self.main_network.predict(state)
+            # Ensure state has batch dimension for network prediction
+            if len(state.shape) == 1:
+                state_batch = state.reshape(1, -1)
+            else:
+                state_batch = state
+            q_values = self.main_network.predict(state_batch)
             
             # Mask invalid actions by setting their Q-values to very low values
             masked_q_values = q_values[0].copy()
@@ -448,16 +287,16 @@ class SimpleDDQNAgent:
             targets[i][actions[i]] = target
         
         # Train the main network
-        loss = self.main_network.train(states, targets)
+        loss = self.main_network.train_on_batch(states, targets)
         
         # Soft update target network every training step with tau
-        self.target_network.soft_update_from(self.main_network, self.tau)
+        self.target_network.soft_update(self.main_network, self.tau)
         
         # Also do periodic hard updates for stability (optional, but can help)
         self.training_step += 1
         if self.training_step % self.target_update_freq == 0:
             print(f"🔄 Hard target network update at step {self.training_step} (soft updates happen every step with τ={self.tau})")
-            self.target_network.copy_weights_from(self.main_network)
+            self.target_network.hard_update(self.main_network)
         
         # Note: Epsilon decay now only happens when reaching the goal
         
