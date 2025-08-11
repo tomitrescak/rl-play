@@ -3,7 +3,7 @@ import keras
 from environments.simple_grid_world import SimpleGridWorld
 from ddqn import DDQNAgent
 from visualization.live_visualizer import LiveTrainingVisualizer
-
+from experiment import config
 
 def visualize_loaded_model(model_path):
     """
@@ -14,18 +14,18 @@ def visualize_loaded_model(model_path):
     """
     print(f"🎮 Loading model from: {model_path}")
 
-    config = {
-        "steps_per_episode": 20,
-        "grid_size": 10,
-        "num_obstacles": 10,
-    }
 
 
     keras.config.enable_unsafe_deserialization()
     
     # Initialize environment
-    env = SimpleGridWorld(size=config["grid_size"], num_obstacles=config["num_obstacles"])
-    
+    env = SimpleGridWorld(
+        size=config["demo_grid_size"], 
+        num_obstacles=config["demo_obstacles"], 
+        observation_radius=config["observation_radius"], 
+        boundary_only=config["boundary_only"]
+    )
+
     # Create agent with same configuration as training
     agent = DDQNAgent(
         state_size=env.observation_space_shape[0], 
@@ -87,7 +87,7 @@ def visualize_loaded_model(model_path):
                 training_data=dummy_training_data,
                 training_status=training_status,
                 episode_num=episode_num,
-                max_steps=config["steps_per_episode"],
+                max_steps=config["demo_steps_per_episode"],
             )
             episode_num += 1
             time.sleep(1)  # Small delay to prevent busy-waiting

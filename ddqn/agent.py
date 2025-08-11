@@ -11,6 +11,7 @@ from ddqn.replay import ReplayBuffer
 
 # Import shared Network class
 from ddqn.network import Network
+from experiment import config
 
 
 class DDQNAgent:
@@ -37,7 +38,7 @@ class DDQNAgent:
     happens only every N steps to speed up learning and reduce computational cost.
     """
     
-    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment=None, use_gpu=True):
+    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment=None, use_gpu=True, epsilon_decay=0.995, l2_regularization=0.01):
         """
         Initialize the DDQN agent.
         
@@ -57,36 +58,35 @@ class DDQNAgent:
         # Hyperparameters
         self.epsilon = 1.0          # Exploration rate (start with full exploration)
         self.epsilon_min = 0.01     # Minimum exploration rate
-        self.epsilon_decay = 0.995   # More aggressive decay since it only happens on success
+        self.epsilon_decay = epsilon_decay   # More aggressive decay since it only happens on success
         self.gamma = 0.95          # Discount factor for future rewards
         self.batch_size = 32       # Smaller batch size for simple environment
         self.target_update_freq = 100  # Less frequent target updates for stability
         self.tau = 0.001           # Soft update parameter for target network (τ)
         self.train_frequency = 3   # Train every N steps to speed up learning
-        self.l2_regularization = 0.01  # Optional L2 regularization coefficient
+        self.l2_regularization = l2_regularization  # Optional L2 regularization coefficient
         
         # Training tracking
         self.training_step = 0
         self.step_count = 0        # Count all environment steps
         
-        hidden_layers = [128, 64, 64]  # Smaller networks for faster training
 
         # Neural networks - using shared Network class with dense dueling architecture
         self.main_network = Network(
             input_shape=(state_size,),
             output_size=action_size,
-            hidden_layers=hidden_layers,
+            hidden_layers=config["hidden_layers"],
             learning_rate=learning_rate,
-            network_type='dense',
+            network_type=config['network_type'],
             dueling=True,
             use_gpu=use_gpu
         )
         self.target_network = Network(
             input_shape=(state_size,),
             output_size=action_size,
-            hidden_layers=hidden_layers,
+            hidden_layers=config["hidden_layers"],
             learning_rate=learning_rate,
-            network_type='dense',
+            network_type=config['network_type'],
             dueling=True,
             use_gpu=use_gpu
         )

@@ -4,6 +4,8 @@ import numpy as np
 import pygame
 
 from utils.console_dashboard import episode_message, startup_message
+from experiment import config
+
 
 class SimpleGridWorld(Environment):
     """
@@ -17,10 +19,10 @@ class SimpleGridWorld(Environment):
     State Representation (Position + Local Observations + Visit History):
     1. Agent position: [agentX, agentY] (2 elements)
     2. Goal position: [goalX, goalY] (2 elements)  
-    3. 8 surrounding observations (excluding center where agent is):
+    3. Surrounding observations within Chebyshev radius N (window size (2N+1)x(2N+1) excluding center): ((2N+1)^2 - 1) elements
        - -1.0 if there is an obstacle or boundary
-       - N (0, 1, 2, ...) representing visit count for that position
-    Total state size: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs) = 12
+       - N_visits (0, 1, 2, ...) representing visit count for that position
+    Total state size: 4 + ((2N+1)^2 - 1)
     
     Actions: 0=Up, 1=Right, 2=Down, 3=Left
     
@@ -33,16 +35,30 @@ class SimpleGridWorld(Environment):
     - +0.0 to +0.4 based on proximity to goal (closer = higher reward)
       * Calculated as: (max_distance - current_distance) / max_distance * 0.4
       * At goal position: +0.4, at furthest corner: +0.0
+    
+    Options:
+    - boundary_only (bool): If True, start and goal are restricted to boundary cells only.
+    - observation_radius (int): Chebyshev radius N for local observation window.
     """
     
-    def __init__(self, name="", size=5, num_obstacles=4):
-        """Initialize the grid world environment."""
+    def __init__(self, name="", size=config['grid_size'], num_obstacles=config['num_obstacles'], observation_radius=config['observation_radius'], boundary_only=config['boundary_only']):
+        """Initialize the grid world environment.
+        
+        Args:
+            name (str): Optional name prefix for dashboard messages.
+            size (int): Grid size (size x size).
+            num_obstacles (int): Number of obstacles to place per episode.
+            observation_radius (int): Chebyshev radius N for local observation window.
+            boundary_only (bool): Restrict start/goal to boundary cells only when True.
+        """
         super().__init__("SimpleGridWorld")  # Call parent constructor
         
         self.size = size
         self.num_obstacles = num_obstacles
         self.count = 0
         self.name = name
+        self.observation_radius = observation_radius
+        self.boundary_only = boundary_only
         
         # Randomize start and goal positions on creation
         self._randomize_start_and_goal()
@@ -82,17 +98,32 @@ class SimpleGridWorld(Environment):
         startup_message(f"{self.name}🎮 Pygame window opened for visualization")
     
     def _randomize_start_and_goal(self):
-        """Pick random, distinct start and goal positions from boundary cells only."""
+        """Pick random, distinct start and goal positions. Optionally restrict to boundary cells only."""
         import random
-        # Collect boundary positions: row==0 or row==size-1 or col==0 or col==size-1
-        boundary_positions = [
-            (r, c)
-            for r in range(self.size)
-            for c in range(self.size)
-            if r == 0 or r == self.size - 1 or c == 0 or c == self.size - 1
-        ]
+        
+        # Candidate positions
+        if self.boundary_only:
+            # Collect boundary positions: row==0 or row==size-1 or col==0 or col==size-1
+            candidate_positions = [
+                (r, c)
+                for r in range(self.size)
+                for c in range(self.size)
+                if r == 0 or r == self.size - 1 or c == 0 or c == self.size - 1
+            ]
+        else:
+            candidate_positions = [
+                (r, c)
+                for r in range(self.size)
+                for c in range(self.size)
+            ]
+        
         # Ensure we have at least two candidates; otherwise fall back to all cells
-        candidate_positions = boundary_positions
+        if len(candidate_positions) < 2:
+            candidate_positions = [
+                (r, c)
+                for r in range(self.size)
+                for c in range(self.size)
+            ]
         
         self.start_pos = random.choice(candidate_positions)
         remaining = [p for p in candidate_positions if p != self.start_pos]
@@ -200,14 +231,16 @@ class SimpleGridWorld(Environment):
             self.visit_count[new_pos] += 1
             
             # Distance-based reward: higher reward for being closer to goal
-            # Maximum distance in 5x5 grid is 8 (from (0,0) to (4,4))
-            max_distance = (self.size - 1) + (self.size - 1)  # 8 for 5x5 grid
+            # Maximum Manhattan distance in size x size grid is 2 * (size - 1)
+            max_distance = (self.size - 1) + (self.size - 1)
             
             # Inverse distance reward: closer = higher reward
             # Scale from 0 to 1, where 1 is at goal, 0 is furthest away
-            distance_reward = (max_distance - new_distance) / max_distance * 0.4
-            if new_distance > prev_distance:
-                distance_reward = -0.05  # Small penalty for moving away from goal
+            # distance_reward = (max_distance - new_distance + 1) / max_distance
+            # if new_distance > prev_distance:
+            #     distance_reward = -0.05  # Small penalty for moving away from goal
+            # distance_reward = (-1 if new_distance > prev_distance else 1) * (1 - (new_distance / max_distance)) * 0.1
+            distance_reward = 0
             
             # Calculate main reward based on new position
             if new_pos == self.goal_pos:
@@ -222,7 +255,11 @@ class SimpleGridWorld(Environment):
                 episode_message(f"{self.name}💥 Hit obstacle!")
             else:
                 reward = -0.01  # Small penalty to encourage efficiency
-            
+
+            final = reward + distance_reward + visit_penalty
+            # startup_message(f"{self.name}🔄 {final:.2f} = D {new_distance} < {prev_distance} = {distance_reward:.2f} | {reward:.2f} | V: {visit_penalty:.2f}")
+            # time.sleep(0.1)  # Small delay for smoother visualization
+
             # Add distance reward and visit penalty to main reward
             reward += distance_reward + visit_penalty
         
@@ -232,14 +269,14 @@ class SimpleGridWorld(Environment):
         """
         Convert environment to state representation with position and visit history.
         
-        State format: [agentX, agentY, goalX, goalY, 8 surrounding observations]
+        State format: [agentX, agentY, goalX, goalY, surrounding observations (radius=N)]
         - Agent and goal positions are normalized to [0, 1] range
-        - 8 surrounding observations (excluding center where agent is):
+        - Surrounding observations within a Chebyshev radius of N ((2N+1)x(2N+1) excluding center):
           * -1.0 if there is an obstacle or boundary
           * Visit count (0, 1, 2, ...) for that position
         
         Returns:
-            np.array: State vector of size 12
+            np.array: State vector of size 4 + ((2N+1)^2 - 1)
         """
         agent_row, agent_col = self.current_pos
         goal_row, goal_col = self.goal_pos
@@ -248,13 +285,20 @@ class SimpleGridWorld(Environment):
         state = [
             agent_col / (self.size - 1),  # agentX (normalized)
             agent_row / (self.size - 1),  # agentY (normalized) 
-            goal_col / (self.size - 1),   # goalX (normalized)
-            goal_row / (self.size - 1)    # goalY (normalized)
+            1 if goal_row < agent_row else 0,   # isTop
+            1 if goal_col < agent_col else 0,   # isLeft
+            1 if goal_row > agent_row else 0,   # isBottom
+            1 if goal_col > agent_col else 0,   # isRight
         ]
         
-        # 8 surrounding observations (3x3 grid excluding center)
-        # Order: Top-left, Top, Top-right, Left, Right, Bottom-left, Bottom, Bottom-right
-        offsets = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+        # Surrounding observations within radius N
+        R = self.observation_radius
+        offsets = [
+            (dy, dx)
+            for dy in range(-R, R + 1)
+            for dx in range(-R, R + 1)
+            if not (dy == 0 and dx == 0)
+        ]
         
         for dy, dx in offsets:
             world_row = agent_row + dy
@@ -280,9 +324,10 @@ class SimpleGridWorld(Environment):
     
     @property
     def observation_space_shape(self):
-        """Get the shape of the observation space."""
-        # State size: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs) = 12
-        return (len(self._get_state()),)
+        """Get the shape of the observation space for the configured radius N."""
+        R = self.observation_radius
+        state_len = 6 + ((2 * R + 1) ** 2 - 1)
+        return (state_len,)
     
     @property
     def action_space_size(self):
@@ -295,7 +340,7 @@ class SimpleGridWorld(Environment):
         Get list of valid actions from the current position (or specified position).
         
         Args:
-            pos (tuple, optional): Position to check. If None, uses current position.
+            pos (tuple, optional): Position to check, in (row, col). If None, uses current position.
             
         Returns:
             list: List of valid action indices [0=Up, 1=Right, 2=Down, 3=Left]
@@ -306,8 +351,8 @@ class SimpleGridWorld(Environment):
         if pos is None:
             pos = self.current_pos
         
-        # Positions are stored as (row, col)
-        col, row = pos
+        # Positions are stored and expected as (row, col)
+        row, col = pos
         valid_actions = []
         
         # Check each action for boundary violations
@@ -332,14 +377,15 @@ class SimpleGridWorld(Environment):
         Extract the agent position from a state vector.
         
         Args:
-            state: State observation [agentX, agentY, goalX, goalY, 8 surrounding obs]
+            state: State observation [agentX, agentY, goalX, goalY, local obs of size ((2N+1)^2 - 1)]
             
         Returns:
-            tuple: (agent_x, agent_y) denormalized position
+            tuple: (row, col) denormalized position
         """
-        agent_x = int(state[0] * (self.size - 1))
-        agent_y = int(state[1] * (self.size - 1))
-        return (agent_x, agent_y)
+        # Note: state encodes X first (col), then Y (row)
+        agent_col = int(state[0] * (self.size - 1))
+        agent_row = int(state[1] * (self.size - 1))
+        return (agent_row, agent_col)
     
     def close(self):
         """Close the pygame window."""
