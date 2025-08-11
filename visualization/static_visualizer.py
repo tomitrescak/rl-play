@@ -1,7 +1,7 @@
 import time
 import keras
 from environments.simple_grid_world import SimpleGridWorld
-from ddqn import SimpleDDQNAgent
+from ddqn import DDQNAgent
 from visualization.live_visualizer import LiveTrainingVisualizer
 
 
@@ -27,7 +27,7 @@ def visualize_loaded_model(model_path):
     env = SimpleGridWorld(size=config["grid_size"], num_obstacles=config["num_obstacles"])
     
     # Create agent with same configuration as training
-    agent = SimpleDDQNAgent(
+    agent = DDQNAgent(
         state_size=env.observation_space_shape[0], 
         action_size=env.action_space_size, 
         learning_rate=0.003, 

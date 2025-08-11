@@ -16,7 +16,7 @@ Classes:
 from .environment import Environment
 from .network import Network
 from .replay import ReplayBuffer, Experience
-from .agent import SimpleDDQNAgent
+from .agent import DDQNAgent
 # from .training import TrainingRoutine
 # from .visualization import Visualization
 
@@ -28,7 +28,7 @@ __all__ = [
     "Network", 
     "ReplayBuffer",
     "Experience",
-    "SimpleDDQNAgent",
+    "DDQNAgent",
     "TrainingRoutine",
     "Visualization"
 ]

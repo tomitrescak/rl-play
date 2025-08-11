@@ -13,7 +13,7 @@ from ddqn.replay import ReplayBuffer
 from ddqn.network import Network
 
 
-class SimpleDDQNAgent:
+class DDQNAgent:
     """
     Double Deep Q-Network Agent with Local Observability.
     
@@ -69,11 +69,13 @@ class SimpleDDQNAgent:
         self.training_step = 0
         self.step_count = 0        # Count all environment steps
         
+        hidden_layers = [128, 64, 64]  # Smaller networks for faster training
+
         # Neural networks - using shared Network class with dense dueling architecture
         self.main_network = Network(
             input_shape=(state_size,),
             output_size=action_size,
-            hidden_layers=[128, 64],  # Larger networks for better learning
+            hidden_layers=hidden_layers,
             learning_rate=learning_rate,
             network_type='dense',
             dueling=True,
@@ -82,7 +84,7 @@ class SimpleDDQNAgent:
         self.target_network = Network(
             input_shape=(state_size,),
             output_size=action_size,
-            hidden_layers=[128, 64],  # Same architecture for target network
+            hidden_layers=hidden_layers,
             learning_rate=learning_rate,
             network_type='dense',
             dueling=True,

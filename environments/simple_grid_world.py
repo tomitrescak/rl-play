@@ -1,3 +1,4 @@
+from time import time
 from ddqn.environment import Environment
 import numpy as np
 import pygame
@@ -8,9 +9,10 @@ class SimpleGridWorld(Environment):
     """
     A simple grid world environment for learning DDQN with partial observability.
     
-    The agent (A) starts at position (0,0) and must reach the goal (G) at (4,4).
+    The agent (A) starts at a random position and must reach a random goal (G).
     There are obstacles (X) that end the episode with negative reward.
-    Obstacles are randomly positioned at the start of each episode.
+    Obstacles are randomly positioned at the start of each episode and never
+    overlap with the start or goal positions.
     
     State Representation (Position + Local Observations + Visit History):
     1. Agent position: [agentX, agentY] (2 elements)
@@ -38,13 +40,14 @@ class SimpleGridWorld(Environment):
         super().__init__("SimpleGridWorld")  # Call parent constructor
         
         self.size = size
-        self.start_pos = (0, 0)
-        self.goal_pos = (size-1, size-1)
         self.num_obstacles = num_obstacles
         self.count = 0
         self.name = name
         
-        # Generate random obstacle positions
+        # Randomize start and goal positions on creation
+        self._randomize_start_and_goal()
+        
+        # Generate random obstacle positions (never at start or goal)
         self.obstacles = self._generate_random_obstacles()
         
         # Current state
@@ -78,6 +81,24 @@ class SimpleGridWorld(Environment):
         startup_message(f"{self.name}🚧 Obstacles: {self.obstacles}")
         startup_message(f"{self.name}🎮 Pygame window opened for visualization")
     
+    def _randomize_start_and_goal(self):
+        """Pick random, distinct start and goal positions from boundary cells only."""
+        import random
+        # Collect boundary positions: row==0 or row==size-1 or col==0 or col==size-1
+        boundary_positions = [
+            (r, c)
+            for r in range(self.size)
+            for c in range(self.size)
+            if r == 0 or r == self.size - 1 or c == 0 or c == self.size - 1
+        ]
+        # Ensure we have at least two candidates; otherwise fall back to all cells
+        candidate_positions = boundary_positions
+        
+        self.start_pos = random.choice(candidate_positions)
+        remaining = [p for p in candidate_positions if p != self.start_pos]
+        # If remaining is empty (degenerate tiny grid), allow same cell; otherwise choose distinct goal
+        self.goal_pos = random.choice(remaining) if remaining else self.start_pos
+    
     def _generate_random_obstacles(self):
         """
         Generate random obstacle positions for the current episode.
@@ -110,15 +131,21 @@ class SimpleGridWorld(Environment):
         return obstacles
 
     def reset(self):
-        """Reset environment to starting state and randomize obstacles."""
+        """Reset environment to starting state and randomize start, goal, and obstacles."""
+        # New random start and goal for each episode
+        self._randomize_start_and_goal()
+        # Generate new random obstacles for this episode (excluding start/goal)
+        self.obstacles = self._generate_random_obstacles()
+        
+        # Set current state
         self.current_pos = self.start_pos
         self.done = False
-        # Generate new random obstacles for this episode
-        self.obstacles = self._generate_random_obstacles()
+        
         # Reset visit tracking
         self.visit_count = {}
         self.visit_count[self.start_pos] = 1  # Start position is visited once
-        # print(f"🔄 Episode reset! New obstacles: {self.obstacles}")
+        
+        # startup_message(f"{self.name}🔄 Episode reset. Start: {self.start_pos}, Goal: {self.goal_pos}, Obstacles: {len(self.obstacles)}")
         return self._get_state()
     
     def step(self, action):
@@ -273,21 +300,28 @@ class SimpleGridWorld(Environment):
         Returns:
             list: List of valid action indices [0=Up, 1=Right, 2=Down, 3=Left]
         """
+
+        names = ["Up", "Right", "Down", "Left"]
+
         if pos is None:
             pos = self.current_pos
         
-        x, y = pos
+        # Positions are stored as (row, col)
+        col, row = pos
         valid_actions = []
         
         # Check each action for boundary violations
-        if y > 0:  # Can move up
+        if row > 0:  # Can move up
             valid_actions.append(0)
-        if x < self.size - 1:  # Can move right
+        if col < self.size - 1:  # Can move right
             valid_actions.append(1)
-        if y < self.size - 1:  # Can move down
+        if row < self.size - 1:  # Can move down
             valid_actions.append(2)
-        if x > 0:  # Can move left
+        if col > 0:  # Can move left
             valid_actions.append(3)
+
+        # episode_message(f"{self.name}🔍 Valid actions from [{row},{col}]: {', '.join([names[i] for i in valid_actions])}")
+        # time.sleep(1)  # Small delay for smoother visualization
         
         return valid_actions
     

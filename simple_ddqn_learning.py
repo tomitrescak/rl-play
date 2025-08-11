@@ -1,40 +1,8 @@
 #!/usr/bin/env python3
 """
-Simplified DDQN (Double Deep Q-Network) Implementation for Learning
+DDQN (Double Deep Q-Network) Implementation for Learning
 
-This is a streamlined version of the DDQN implementation designed for educational purposes.
-It focuses on the core concepts of Deep Reinforcement Learning while removing advanced
-features to make the code easier to understand and learn from.
-
-Key Learning Concepts Covered:
-1. Deep Q-Networks (DQN) - Using neural networks to approximate Q-values
-2. Double DQN - Using two networks to reduce overestimation bias
-3. Experience Replay - Storing and replaying past experiences for     # Parse command-line arguments
-    parser = argparse.ArgumentParser(description='Train a DDQN agent on SimpleGridWorld')
-    parser.add_argument('--episodes', type=int, default=30, 
-                       help='Maximum number of episodes to train (default: 600)')
-    parser.add_argument('--save-frequency', type=int, default=50, 
-                       help='Save model every N episodes (0 to disable, default: 50)')
-    parser.add_argument('--save-name', type=str, default='ddqn_model', 
-                       help='Base name for saved model files (default: ddqn_model)')
-    parser.add_argument('--render-frequency', type=int, default=10,
-                       help='Show progress every N episodes (default: 10)')
-    parser.add_argument('--disable-demo', action='store_true',
-                       help='Disable parallel demonstration during training')
-    parser.add_argument('--disable-plots', action='store_true',
-                       help='Disable live plots during training')
-    parser.add_argument('--load-model', type=str, default=None,
-                       help='Load a trained model from path and visualize execution only (skips training)')rget Networks - Using a separate network f        # Train the agent with reasonable limits
-        print("⏳ Training will stop automatically when:")
-        print(f"  • Maximum episodes reached ({args.episodes})")
-        print("  • Agent consistently solves the environment (80% success)")
-        print("  • Expected time: 2-5 minutes")
-        print("  • 📈 LIVE PLOTS: Real-time training visualization with interactive plots!")
-        print("  • 📊 See environment, episode info, and training metrics live!")
-        print("\n🚀 Starting training with live visualization...")e target computation
-5. Epsilon-Greedy Exploration - Balancing exploration vs exploitation
-6. Soft Target Updates (Tau) - Smoothly updating target network weights
-7. Training Frequency - Controlling computational efficiency by training every N steps
+This is a streamlined version of the DDQN implementation designed for training an agent in a simple grid world environment.
 
 Author: DDQN Learning Implementation
 Date: August 2025
@@ -55,7 +23,7 @@ import copy
 from typing import Dict, Any, List, Optional, Tuple
 
 # Import DDQN components
-from ddqn import SimpleDDQNAgent, Network
+from ddqn import DDQNAgent, Network
 
 # Import SimpleGridWorld environment
 from environments.simple_grid_world import SimpleGridWorld
@@ -114,7 +82,7 @@ GPU_ENABLED = configure_simple_gpu()
 
 
 def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True, enable_live_plots=True, 
-                     save_frequency=50, save_name="ddqn_model") -> Tuple[SimpleDDQNAgent, List[float], List[float], Optional[LiveTrainingVisualizer]]:
+                     save_frequency=50, save_name="ddqn_model") -> Tuple[DDQNAgent, List[float], List[float], Optional[LiveTrainingVisualizer]]:
     """
     Train a DDQN agent on the SimpleGridWorld environment with optional parallel demonstration and live plots.
     
@@ -139,9 +107,10 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     startup_message("="*30)
     
     # Create environment and agent
+    target_success_rate = 0.9  # Target success rate for early stopping
     env = SimpleGridWorld()
     state_size = 12  # New state: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs)
-    agent = SimpleDDQNAgent(
+    agent = DDQNAgent(
         state_size=state_size, 
         action_size=4, 
         learning_rate=0.003, 
@@ -322,7 +291,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         
         # Early stopping condition (less aggressive)
         # Stop if agent consistently solves the environment for past 50 episodes
-        if episode > 100 and np.mean(successful_episodes[-50:]) > 0.8:
+        if episode > 100 and np.mean(successful_episodes[-50:]) > target_success_rate:
             episode_message(f"🎯 Stopping: Agent consistently solving environment!")
             episode_message(f"   Success rate: {np.mean(successful_episodes[-50:]) / 50 * 100:.1f}%")
             break
@@ -428,7 +397,7 @@ def main():
         try:
             startup_message("⏳ Training will stop automatically when:")
             startup_message(f"  • Maximum episodes reached ({args.episodes})")
-            startup_message("  • Agent consistently solves the environment (80% success)")
+            startup_message("  • Agent consistently solves the environment (90% success)")
             startup_message("  • Expected time: 2-5 minutes")
             startup_message("  • 📈 LIVE PLOTS: Real-time training visualization!")
             startup_message("  • 📊 See environment, episode info, and training metrics live!")
