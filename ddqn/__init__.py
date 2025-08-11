@@ -17,8 +17,8 @@ from .environment import Environment
 from .network import Network
 from .replay import ReplayBuffer, Experience
 from .algorithm import DDQNAlgorithm
-from .training import TrainingRoutine
-from .visualization import Visualization
+# from .training import TrainingRoutine
+# from .visualization import Visualization
 
 __version__ = "1.0.0"
 __author__ = "DDQN Implementation"

@@ -150,8 +150,8 @@ class Network:
         # Hidden layers with dropout and batch normalization
         for units in self.hidden_layers:
             x = layers.Dense(units, activation='relu')(x)
-            x = layers.BatchNormalization()(x)
-            x = layers.Dropout(0.2)(x)
+            # x = layers.BatchNormalization()(x)
+            # x = layers.Dropout(0.2)(x)
         
         if self.dueling:
             # Dueling architecture

@@ -40,6 +40,9 @@ from typing import Dict, Any, List, Optional, Tuple
 # Import replay buffer from main framework
 from ddqn.replay import ReplayBuffer
 
+# Import SimpleGridWorld environment
+from environments.simple_grid_world import SimpleGridWorld
+
 # Suppress TensorFlow warnings for cleaner output
 import os
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '2'
@@ -66,360 +69,6 @@ def configure_simple_gpu():
 
 # Configure GPU at startup
 GPU_ENABLED = configure_simple_gpu()
-
-
-class SimpleGridWorld:
-    """
-    A simple grid world environment for learning DDQN with partial observability.
-    
-    The agent (A) starts at position (0,0) and must reach the goal (G) at (4,4).
-    There are obstacles (X) that end the episode with negative reward.
-    Obstacles are randomly positioned at the start of each episode.
-    
-    State Representation (Position + Local Observations + Visit History):
-    1. Agent position: [agentX, agentY] (2 elements)
-    2. Goal position: [goalX, goalY] (2 elements)  
-    3. 8 surrounding observations (excluding center where agent is):
-       - -1.0 if there is an obstacle or boundary
-       - N (0, 1, 2, ...) representing visit count for that position
-    Total state size: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs) = 12
-    
-    Actions: 0=Up, 1=Right, 2=Down, 3=Left
-    
-    Reward Structure:
-    - +10.0 for reaching the goal
-    - -5.0 for hitting an obstacle  
-    - -1.0 for hitting boundary
-    - -0.01 for each step (to encourage efficiency)
-    - -0.1 * visit_count for revisiting previously visited positions
-    - +0.0 to +0.4 based on proximity to goal (closer = higher reward)
-      * Calculated as: (max_distance - current_distance) / max_distance * 0.4
-      * At goal position: +0.4, at furthest corner: +0.0
-    """
-    
-    def __init__(self, size=5, num_obstacles=4):
-        """Initialize the grid world environment."""
-        self.size = size
-        self.start_pos = (0, 0)
-        self.goal_pos = (size-1, size-1)
-        self.num_obstacles = num_obstacles
-        
-        # Generate random obstacle positions
-        self.obstacles = self._generate_random_obstacles()
-        
-        # Current state
-        self.current_pos = self.start_pos
-        self.done = False
-        
-        # Visit tracking for reward shaping
-        self.visit_count = {}  # Dictionary to track visit counts for each position
-        self.visit_count[self.start_pos] = 1  # Start position is visited once
-        
-        # Pygame setup for visualization
-        pygame.init()
-        self.cell_size = 80
-        self.window_size = self.size * self.cell_size
-        self.screen = pygame.display.set_mode((self.window_size, self.window_size))
-        pygame.display.set_caption("DDQN GridWorld")
-        self.clock = pygame.time.Clock()
-        
-        # Colors
-        self.colors = {
-            'white': (255, 255, 255),
-            'black': (0, 0, 0),
-            'blue': (0, 100, 255),      # Agent
-            'green': (0, 255, 0),       # Goal
-            'red': (255, 0, 0),         # Obstacles
-            'gray': (128, 128, 128),    # Grid lines
-            'light_blue': (173, 216, 230)  # Background
-        }
-        
-        print("🌍 SimpleGridWorld Environment Created!")
-        print(f"📍 Start: {self.start_pos}, Goal: {self.goal_pos}")
-        print(f"🚧 Obstacles: {self.obstacles}")
-        print("🎮 Pygame window opened for visualization")
-        self.render()
-    
-    def _generate_random_obstacles(self):
-        """
-        Generate random obstacle positions for the current episode.
-        
-        Obstacles are placed randomly but never at start or goal positions.
-        
-        Returns:
-            set: Set of (row, col) tuples representing obstacle positions
-        """
-        obstacles = set()
-        forbidden_positions = {self.start_pos, self.goal_pos}
-        
-        # Get all valid positions (excluding start and goal)
-        all_positions = []
-        for row in range(self.size):
-            for col in range(self.size):
-                pos = (row, col)
-                if pos not in forbidden_positions:
-                    all_positions.append(pos)
-        
-        # Randomly select obstacle positions
-        import random
-        if len(all_positions) >= self.num_obstacles:
-            selected_obstacles = random.sample(all_positions, self.num_obstacles)
-            obstacles = set(selected_obstacles)
-        else:
-            # If grid is too small, use all available positions
-            obstacles = set(all_positions)
-        
-        return obstacles
-
-    def reset(self):
-        """Reset environment to starting state and randomize obstacles."""
-        self.current_pos = self.start_pos
-        self.done = False
-        # Generate new random obstacles for this episode
-        self.obstacles = self._generate_random_obstacles()
-        # Reset visit tracking
-        self.visit_count = {}
-        self.visit_count[self.start_pos] = 1  # Start position is visited once
-        # print(f"🔄 Episode reset! New obstacles: {self.obstacles}")
-        return self._get_state()
-    
-    def step(self, action):
-        """
-        Take an action in the environment.
-        
-        Args:
-            action (int): 0=Up, 1=Right, 2=Down, 3=Left
-            
-        Returns:
-            tuple: (next_state, reward, done, info)
-        """
-        if self.done:
-            return self._get_state(), 0, True, {}
-        
-        # Store previous position for distance calculation
-        prev_pos = self.current_pos
-        
-        # Define action effects
-        actions = {0: (-1, 0), 1: (0, 1), 2: (1, 0), 3: (0, -1)}
-        dy, dx = actions[action]
-        
-        # Calculate new position
-        new_y = self.current_pos[0] + dy
-        new_x = self.current_pos[1] + dx
-        new_pos = (new_y, new_x)
-        
-        # Calculate Manhattan distance to goal for reward shaping
-        def manhattan_distance(pos1, pos2):
-            return abs(pos1[0] - pos2[0]) + abs(pos1[1] - pos2[1])
-        
-        prev_distance = manhattan_distance(prev_pos, self.goal_pos)
-        
-        # Check boundaries
-        if new_y < 0 or new_y >= self.size or new_x < 0 or new_x >= self.size:
-            reward = -1.0  # Penalty for hitting boundary
-            # Stay in current position, so distance reward is 0
-            distance_reward = 0
-        else:
-            self.current_pos = new_pos
-            new_distance = manhattan_distance(new_pos, self.goal_pos)
-            
-            # Update visit count for the new position
-            if new_pos not in self.visit_count:
-                self.visit_count[new_pos] = 0       
-
-            # Visit penalty: penalize revisiting locations
-            visit_penalty = -0.1 * (self.visit_count[new_pos] ** 2)  # No penalty for first visit
-
-            self.visit_count[new_pos] += 1
-            
-            # Distance-based reward: higher reward for being closer to goal
-            # Maximum distance in 5x5 grid is 8 (from (0,0) to (4,4))
-            max_distance = (self.size - 1) + (self.size - 1)  # 8 for 5x5 grid
-            
-            # Inverse distance reward: closer = higher reward
-            # Scale from 0 to 1, where 1 is at goal, 0 is furthest away
-            distance_reward = (max_distance - new_distance) / max_distance * 0.4
-            if new_distance > prev_distance:
-                distance_reward = -0.05  # Small penalty for moving away from goal
-            
-            # Calculate main reward based on new position
-            if new_pos == self.goal_pos:
-                reward = 10.0  # Big reward for reaching goal!
-                self.done = True
-                print("🎉 Goal reached!")
-            elif new_pos in self.obstacles:
-                reward = -5.0  # Penalty for hitting obstacle
-                self.done = True
-                print("💥 Hit obstacle!")
-            else:
-                reward = -0.01  # Small penalty to encourage efficiency
-            
-            # Add distance reward and visit penalty to main reward
-            reward += distance_reward + visit_penalty
-        
-        return self._get_state(), reward, self.done, {}
-    
-    def _get_state(self):
-        """
-        Convert environment to state representation with position and visit history.
-        
-        State format: [agentX, agentY, goalX, goalY, 8 surrounding observations]
-        - Agent and goal positions are normalized to [0, 1] range
-        - 8 surrounding observations (excluding center where agent is):
-          * -1.0 if there is an obstacle or boundary
-          * Visit count (0, 1, 2, ...) for that position
-        
-        Returns:
-            np.array: State vector of size 12
-        """
-        agent_row, agent_col = self.current_pos
-        goal_row, goal_col = self.goal_pos
-        
-        # Normalize positions to [0, 1] range
-        state = [
-            agent_col / (self.size - 1),  # agentX (normalized)
-            agent_row / (self.size - 1),  # agentY (normalized) 
-            goal_col / (self.size - 1),   # goalX (normalized)
-            goal_row / (self.size - 1)    # goalY (normalized)
-        ]
-        
-        # 8 surrounding observations (3x3 grid excluding center)
-        # Order: Top-left, Top, Top-right, Left, Right, Bottom-left, Bottom, Bottom-right
-        offsets = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
-        
-        for dy, dx in offsets:
-            world_row = agent_row + dy
-            world_col = agent_col + dx
-            world_pos = (world_row, world_col)
-            
-            # Check if position is within bounds
-            if 0 <= world_row < self.size and 0 <= world_col < self.size:
-                # Check if there's an obstacle at this position
-                if world_pos in self.obstacles:
-                    observation = -1.0  # Obstacle
-                else:
-                    # Get visit count for this position (0 if never visited)
-                    visit_count = self.visit_count.get(world_pos, 0)
-                    observation = float(visit_count)
-            else:
-                # Out of bounds - treat as obstacle
-                observation = -1.0
-            
-            state.append(observation)
-        
-        return np.array(state, dtype=np.float32)
-    
-    def render(self, episode_info=None):
-        """Display the current state of the grid world using pygame."""
-        # Handle pygame events to prevent window from freezing
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
-        
-        # Fill background
-        self.screen.fill(self.colors['light_blue'])
-        
-        # Draw grid
-        for x in range(0, self.window_size + 1, self.cell_size):
-            pygame.draw.line(self.screen, self.colors['gray'], (x, 0), (x, self.window_size))
-        for y in range(0, self.window_size + 1, self.cell_size):
-            pygame.draw.line(self.screen, self.colors['gray'], (0, y), (self.window_size, y))
-        
-        # Draw obstacles
-        for obs_y, obs_x in self.obstacles:
-            rect = pygame.Rect(obs_x * self.cell_size, obs_y * self.cell_size, 
-                             self.cell_size, self.cell_size)
-            pygame.draw.rect(self.screen, self.colors['red'], rect)
-            # Add 'X' text
-            font = pygame.font.Font(None, 48)
-            text = font.render('X', True, self.colors['white'])
-            text_rect = text.get_rect(center=rect.center)
-            self.screen.blit(text, text_rect)
-        
-        # Draw goal
-        goal_rect = pygame.Rect(self.goal_pos[1] * self.cell_size, self.goal_pos[0] * self.cell_size,
-                               self.cell_size, self.cell_size)
-        pygame.draw.rect(self.screen, self.colors['green'], goal_rect)
-        # Add 'G' text
-        font = pygame.font.Font(None, 48)
-        text = font.render('G', True, self.colors['white'])
-        text_rect = text.get_rect(center=goal_rect.center)
-        self.screen.blit(text, text_rect)
-        
-        # Draw agent
-        agent_rect = pygame.Rect(self.current_pos[1] * self.cell_size, self.current_pos[0] * self.cell_size,
-                                self.cell_size, self.cell_size)
-        pygame.draw.rect(self.screen, self.colors['blue'], agent_rect)
-        # Add 'A' text
-        font = pygame.font.Font(None, 48)
-        text = font.render('A', True, self.colors['white'])
-        text_rect = text.get_rect(center=agent_rect.center)
-        self.screen.blit(text, text_rect)
-        
-        # Draw episode information if provided
-        if episode_info:
-            info_font = pygame.font.Font(None, 24)
-            title_font = pygame.font.Font(None, 32)
-            
-            # Create info panel area (right side of the grid)
-            info_x = self.window_size + 10
-            # Expand window if needed
-            total_width = self.window_size + 300
-            if self.screen.get_width() < total_width:
-                self.screen = pygame.display.set_mode((total_width, self.window_size))
-            
-            # Fill info background
-            info_rect = pygame.Rect(info_x, 0, 290, self.window_size)
-            pygame.draw.rect(self.screen, self.colors['white'], info_rect)
-            pygame.draw.rect(self.screen, self.colors['black'], info_rect, 2)
-            
-            # Draw title
-            title = title_font.render("Episode Info", True, self.colors['black'])
-            self.screen.blit(title, (info_x + 10, 10))
-            
-            # Draw episode information
-            y_offset = 50
-            info_items = [
-                f"Episode: {episode_info.get('episode', 'N/A')}",
-                f"Step: {episode_info.get('step', 'N/A')}",
-                f"Reward: {episode_info.get('total_reward', 0):.2f}",
-                f"Epsilon: {episode_info.get('epsilon', 0):.3f}",
-                f"Buffer: {episode_info.get('buffer_size', 0)}",
-                f"Success: {episode_info.get('successful_episodes', 0)}",
-                f"Visits: {len(self.visit_count)}",
-                "",
-                f"Recent Loss: {episode_info.get('loss', 'N/A'):.4f}" if isinstance(episode_info.get('loss', 0), (int, float)) else f"Loss: {episode_info.get('loss', 'N/A')}",
-                "",
-                f"Action: {episode_info.get('last_action', 'None')}",
-                "",
-            ]
-            
-            for item in info_items:
-                if item:  # Skip empty strings
-                    text = info_font.render(item, True, self.colors['black'])
-                    self.screen.blit(text, (info_x + 10, y_offset))
-                y_offset += 25
-            
-            # Draw result/status with appropriate color
-            result = episode_info.get('result', 'Training...')
-            if 'SUCCESS' in result or 'GOAL' in result:
-                result_color = self.colors['green']
-            elif 'FAILED' in result or 'Failed' in result:
-                result_color = self.colors['red']
-            else:
-                result_color = self.colors['blue']
-            
-            result_text = info_font.render(result, True, result_color)
-            self.screen.blit(result_text, (info_x + 10, y_offset))
-        
-        # Update display
-        pygame.display.flip()
-        self.clock.tick(60)  # 60 FPS
-    
-    def close(self):
-        """Close the pygame window."""
-        pygame.quit()
 
 
 
@@ -1216,7 +865,7 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
                 pygame.quit()
             pygame_screen = None
     else:
-        env.render(episode_info)
+        env.render(episode_info=episode_info)
     
     time.sleep(step_delay * 5 if mode == "standard" else step_delay * 4)  # Longer pause to see start
     
@@ -1254,7 +903,7 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
                 pygame_screen = None
                 break
         else:
-            env.render(episode_info)
+            env.render(episode_info=episode_info)
         
         time.sleep(step_delay)
         
@@ -1283,7 +932,7 @@ def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard"
         if not shared_pygame_objects:
             pygame.quit()
     else:
-        env.render(episode_info)
+        env.render(episode_info=episode_info)
         time.sleep(final_delay)
     
     return total_reward, demo_steps, success

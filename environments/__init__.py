@@ -5,7 +5,7 @@ Provides wrapper classes for various RL environments.
 
 from .gym_environment import GymEnvironment
 from .custom_environment import CustomEnvironment
-from .simple_grid_world import SimpleGridWorldEnvironment
+from .simple_grid_world import SimpleGridWorld
 
 def create_environment(env_name: str, **kwargs):
     """
@@ -20,7 +20,7 @@ def create_environment(env_name: str, **kwargs):
     """
     # Check for simple grid world first
     if env_name.lower() == 'simple':
-        return SimpleGridWorldEnvironment(env_name, **kwargs)
+        return SimpleGridWorld(env_name, **kwargs)
     
     # Try custom environments
     if env_name.lower() in ['custom', 'test']:
@@ -32,4 +32,4 @@ def create_environment(env_name: str, **kwargs):
     except Exception as e:
         raise ValueError(f"Unknown environment: {env_name}. Error: {e}")
 
-__all__ = ['create_environment', 'GymEnvironment', 'CustomEnvironment', 'SimpleGridWorldEnvironment']
+__all__ = ['create_environment', 'GymEnvironment', 'CustomEnvironment', 'SimpleGridWorld']
