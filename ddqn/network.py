@@ -9,6 +9,22 @@ import numpy as np
 from typing import Tuple, List, Optional
 import os
 
+
+class DuelingAdvantageNormalization(layers.Layer):
+    """Custom layer for dueling network advantage normalization."""
+    
+    def __init__(self, **kwargs):
+        super(DuelingAdvantageNormalization, self).__init__(**kwargs)
+    
+    def call(self, inputs):
+        return tf.reduce_mean(inputs, axis=1, keepdims=True)
+    
+    def compute_output_shape(self, input_shape):
+        return (input_shape[0], 1)
+    
+    def get_config(self):
+        return super(DuelingAdvantageNormalization, self).get_config()
+
 # Configure GPU settings
 def configure_gpu():
     """Configure GPU settings for optimal performance."""
@@ -165,11 +181,8 @@ class Network:
             
             # Combine streams
             # Q(s,a) = V(s) + (A(s,a) - mean(A(s,a)))
-            # Use Lambda layer to perform the operation with explicit output_shape
-            advantage_mean = layers.Lambda(
-                lambda x: tf.reduce_mean(x, axis=1, keepdims=True),
-                output_shape=(1,)
-            )(advantage_stream)
+            # Use custom layer instead of Lambda for better compatibility
+            advantage_mean = DuelingAdvantageNormalization()(advantage_stream)
             outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
         else:
             # Standard DQN architecture
@@ -202,10 +215,7 @@ class Network:
             advantage_stream = layers.Dense(256, activation='relu')(x)
             advantage_stream = layers.Dense(self.output_size, name='advantage')(advantage_stream)
             
-            advantage_mean = layers.Lambda(
-                lambda x: tf.reduce_mean(x, axis=1, keepdims=True),
-                output_shape=(1,)
-            )(advantage_stream)
+            advantage_mean = DuelingAdvantageNormalization()(advantage_stream)
             outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
         else:
             outputs = layers.Dense(self.output_size, name='q_values')(x)
@@ -239,10 +249,7 @@ class Network:
             advantage_stream = layers.Dense(256, activation='relu')(x)
             advantage_stream = layers.Dense(self.output_size, name='advantage')(advantage_stream)
             
-            advantage_mean = layers.Lambda(
-                lambda x: tf.reduce_mean(x, axis=1, keepdims=True),
-                output_shape=(1,)
-            )(advantage_stream)
+            advantage_mean = DuelingAdvantageNormalization()(advantage_stream)
             outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
         else:
             outputs = layers.Dense(self.output_size, name='q_values')(x)
@@ -366,13 +373,31 @@ class Network:
             self.model.save(filepath)
     
     def load(self, filepath: str):
-        """Load the model from file."""
+        """Load the model from file with custom object handling."""
         # Ensure the filepath has the correct extension
         if not filepath.endswith(('.keras', '.h5')):
             filepath = filepath + '.keras'
-            
-        with self.strategy.scope():
-            self.model = keras.models.load_model(filepath)
+        
+        try:
+            with self.strategy.scope():
+                # Try loading with custom objects for our custom layers
+                custom_objects = {
+                    'DuelingAdvantageNormalization': DuelingAdvantageNormalization,
+                    'tf': tf,  # Make tf available for any Lambda functions
+                }
+                self.model = keras.models.load_model(filepath, custom_objects=custom_objects)
+                print(f"Model loaded successfully from {filepath}")
+        except Exception as e:
+            # If that fails, try loading without custom objects (for newer models)
+            try:
+                with self.strategy.scope():
+                    self.model = keras.models.load_model(filepath)
+                print(f"Model loaded successfully from {filepath} (no custom objects needed)")
+            except Exception as e2:
+                print(f"Failed to load model from {filepath}")
+                print(f"Primary error: {e}")
+                print(f"Secondary error: {e2}")
+                raise e2
     
     def summary(self):
         """Print model summary."""

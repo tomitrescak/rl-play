@@ -609,7 +609,18 @@ def visualize_loaded_model(model_path):
         print("✅ Model loaded successfully!")
     except Exception as e:
         print(f"❌ Error loading model: {e}")
-        print("Make sure the model file exists and was saved correctly.")
+        if "Lambda" in str(e) and "output_shape" in str(e):
+            print("🔧 This appears to be a model saved before the Lambda layer fix.")
+            print("💡 To fix this:")
+            print("   1. Retrain and save a new model with the current code")
+            print("   2. The current network uses custom layers that are compatible with loading")
+            print("   3. Or, try training a new model with: python simple_ddqn_learning.py --episodes 200")
+        elif "No such file" in str(e) or "cannot find" in str(e).lower():
+            print("📁 Make sure the model file exists and the path is correct.")
+            print("💡 Check that both '_main.keras' and '_target.keras' files exist.")
+        else:
+            print("🔍 Make sure the model file exists and was saved correctly.")
+            print(f"🗂️  Looking for files: {model_path}_main.keras and {model_path}_target.keras")
         return
     
     # Create visualizer and run demonstration
@@ -636,7 +647,7 @@ def visualize_loaded_model(model_path):
         visualizer.run_sync_demo(
             agent=agent,
             training_data=dummy_training_data,
-            current_episode=1
+            episode_num="final"
         )
         
         print("✅ Visualization completed!")
@@ -823,6 +834,8 @@ def main():
             print("• Model saving disabled (use --save-frequency N to enable)")
         print("• Use --load-model PATH to load and visualize any saved model")
         print("• Example: python simple_ddqn_learning.py --load-model ddqn_model")
+        print("• Note: Models saved with older versions may not be compatible due to Lambda layer changes")
+        print("  If you get Lambda layer errors, retrain and save a new model with the current version")
         
     except KeyboardInterrupt:
         print("\n\n⏹️  Training interrupted by user")
