@@ -82,6 +82,7 @@ def configure_simple_gpu():
 GPU_ENABLED = configure_simple_gpu()
 
 
+
 def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True, enable_live_plots=True, 
                      save_frequency=50, save_name="ddqn_model") -> Tuple[DDQNAgent, List[float], List[float], Optional[LiveTrainingVisualizer]]:
     """
@@ -110,7 +111,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     # Create environment and agent
     target_success_rate = config['target_success_rate']  # Target success rate for early stopping
     env = SimpleGridWorld()
-    state_size = env.observation_space_shape[0]  # New state: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs)
+    state_size = env.observation_space_shape[0]  # New state: 2 (agent pos) + 4 (goal dir flags) + local obs
     
     # Calculate epsilon decay to reach 0.05 after 80% of episodes
     episodes_to_decay = int(episodes * 0.8)
@@ -190,6 +191,9 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         episode_steps = 0
         episode_losses = []
         
+        # Track action counts for entropy per-episode
+        action_counts: Dict[int, int] = {0: 0, 1: 0, 2: 0, 3: 0}
+        
         # Episode loop (normal training without visualization)
 
         found_target = False
@@ -197,6 +201,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         while True:
             # Agent selects action
             action = agent.act(state, training=True)
+            action_counts[action] = action_counts.get(action, 0) + 1
             
             # Environment responds
             next_state, reward, done, info = env.step(action)
@@ -223,7 +228,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
                 break
             
             # Prevent infinite episodes - in a 5x5 grid, max should be ~15 steps
-            if episode_steps > 15:
+            if episode_steps > config['max_episode_steps']:
                 episode_message(f"⚠️  Episode {episode} exceeded max steps, ending early.")
                 break
         
@@ -231,8 +236,6 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         scores.append(total_reward)
         running_score = 0.9 * running_score + 0.1 * total_reward  # Exponential moving average
         
-        # Count successful episodes and update epsilon only on success
-
         # Track successful episodes with rolling window of 50
         result = 1 if found_target else 0
         if len(successful_episodes) >= 50:
@@ -240,8 +243,8 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         else:
             successful_episodes[episode - 1] = result
 
-
-        agent.update_epsilon_on_success()
+        # Adaptive epsilon update (replaces unconditional on-success decay)
+        agent.update_epsilon_adaptive(episode_reward=total_reward, action_counts=action_counts, success=found_target)
         
         # Update shared plot data for background demo (if enabled)
         if enable_parallel_demo and enable_live_plots:
@@ -263,9 +266,11 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
             training_status['successful_episodes'] = successful_episodes
 
         # Progress reporting and demonstration
-        # if episode % render_frequency == 0 or episode < 10:
         episode_time = time.time() - episode_start
         total_time = time.time() - start_time
+        
+        # Gather extra metrics
+        metrics = agent.get_training_metrics()
         
         # Update training statistics
         training_stats({
@@ -276,21 +281,18 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
             "Episode Time": f"{episode_time:.1f}s",
             "Total Time": f"{total_time:.1f}s",
             "Running Average": f"{running_score:.2f}",
-            "Epsilon": agent.epsilon,
+            "Epsilon": metrics['epsilon'],
             "Buffer Size": len(agent.replay_buffer),
+            "Buffer Utilization": f"{metrics['buffer_utilization']*100:.1f}%",
+            "TD Error Mean": metrics['td_error_mean'],
+            "TD Error Std": metrics['td_error_std'],
+            "Reward EMA": metrics['reward_ema'],
+            "Action Entropy": metrics['action_entropy'],
             "Successful Episodes": f"{np.sum(successful_episodes):.0f}",
             "Last 50 Episodes": f"{np.sum(successful_episodes[-50:]):.0f} / 50 ({np.mean(successful_episodes[-50:]) * 100:.1f}%)",
             "Last 20 Episodes": f"{np.sum(successful_episodes[-20:]):.0f} / 20 ({np.mean(successful_episodes[-20:]) * 100:.1f}%)",
             "Loss": np.mean(losses[-20:]) if losses else "N/A"
         })
-        
-        # Episode message
-        # episode_message(f"📊 Episode {episode}/{episodes} (Step {total_steps})")
-        # episode_message(f"💰 Score: {total_reward:.2f} (in {episode_steps} steps)")
-        # episode_message(f"📈 Running Average: {running_score:.2f}")
-        # episode_message(f"🎲 Epsilon: {agent.epsilon:.3f}")
-        # if losses:
-        #     episode_message(f"📉 Recent Loss: {np.mean(losses[-20:]):.4f}")
         
         # Periodic model saving
         if save_frequency > 0 and episode > 1 and episode % save_frequency == 0:
@@ -302,16 +304,6 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
             episode_message(f"🎯 Stopping: Agent consistently solving environment!")
             episode_message(f"   Success rate: {np.mean(successful_episodes[-50:]) / 50 * 100:.1f}%")
             break
-    
-    # Stop parallel demonstration thread if running
-    # if enable_parallel_demo and demo_thread and visualizer:
-    #     visualizer._running = False
-    #     startup_message("🎬 Stopping parallel demonstration...")
-    #     # training_status['running'] = False
-
-    #     demo_thread.join(timeout=5.0)  # Wait up to 5 seconds for thread to finish
-    #     # visualizer.close()
-    #     startup_message("🎬 Parallel demonstration stopped.")
     
     startup_message("-"*50)
     startup_message("🎉 Training completed!")
@@ -428,10 +420,6 @@ def main():
                 startup_message("✅ The agent learned to navigate from start to goal!")
             else:
                 startup_message("🔄 The agent is still learning - try running again or increase training time")
-
-            # if visualizer:
-            #     visualizer.stop()
-            #     startup_message("🎬 Live visualization stopped.")
 
         except KeyboardInterrupt:
             episode_message("⏹️ Training interrupted by user")

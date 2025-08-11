@@ -126,7 +126,7 @@ class TrainingDashboard(Screen):
                     auto_scroll=True,
                     wrap=True,
                     highlight=True,
-                    max_lines=1000,
+                    max_lines=500,
                     id="episode_log",
                 )
                 # Keep programmatic border title too (works when a border is present)

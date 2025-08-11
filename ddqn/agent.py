@@ -4,7 +4,7 @@ DDQN Agent implementation for reinforcement learning.
 import numpy as np
 import tensorflow as tf
 import random
-from typing import Optional
+from typing import Dict
 
 # Import replay buffer from main framework
 from ddqn.replay import ReplayBuffer
@@ -12,6 +12,9 @@ from ddqn.replay import ReplayBuffer
 # Import shared Network class
 from ddqn.network import Network
 from experiment import config
+
+# NEW: Import shared epsilon controller utilities
+from ddqn.epsilon import AdaptiveEpsilon, ReplayMonitor
 
 
 class DDQNAgent:
@@ -38,7 +41,7 @@ class DDQNAgent:
     happens only every N steps to speed up learning and reduce computational cost.
     """
     
-    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment=None, use_gpu=True, epsilon_decay=0.995, l2_regularization=0.01):
+    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment=None, use_gpu=True, epsilon_decay=0.995, l2_regularization=0.01, batch_size=32):
         """
         Initialize the DDQN agent.
         
@@ -58,9 +61,9 @@ class DDQNAgent:
         # Hyperparameters
         self.epsilon = 1.0          # Exploration rate (start with full exploration)
         self.epsilon_min = 0.01     # Minimum exploration rate
-        self.epsilon_decay = epsilon_decay   # More aggressive decay since it only happens on success
+        self.epsilon_decay = epsilon_decay   # Baseline decay factor (kept for compatibility)
         self.gamma = 0.95          # Discount factor for future rewards
-        self.batch_size = 32       # Smaller batch size for simple environment
+        self.batch_size = batch_size       # Smaller batch size for simple environment
         self.target_update_freq = 100  # Less frequent target updates for stability
         self.tau = 0.001           # Soft update parameter for target network (τ)
         self.train_frequency = 3   # Train every N steps to speed up learning
@@ -68,9 +71,9 @@ class DDQNAgent:
         
         # Training tracking
         self.training_step = 0
-        self.step_count = 0        # Count all environment steps
+        self.step_count = 0        # Count training steps (when replay() runs)
+        self.env_steps = 0         # Count environment steps (every remember())
         
-
         # Neural networks - using shared Network class with dense dueling architecture
         self.main_network = Network(
             input_shape=(state_size,),
@@ -98,7 +101,20 @@ class DDQNAgent:
         self.target_network.hard_update(self.main_network)
         
         # Experience replay buffer (smaller capacity for simple environment)
-        self.replay_buffer = ReplayBuffer(capacity=2000, prioritized=True)
+        self.replay_buffer = ReplayBuffer(capacity=4000, prioritized=True)
+
+        # NEW: Shared adaptive epsilon components
+        self.replay_monitor = ReplayMonitor(num_actions=action_size, buffer_max=self.replay_buffer.capacity)
+        self._eps_details = {}
+        self.eps_controller = AdaptiveEpsilon(
+            eps_start=self.epsilon,
+            eps_min=0.05,
+            base_decay=0.0005,
+            min_buffer_warmup=self.replay_buffer.capacity // 2,  # Start decaying after half buffer filled
+            target_entropy_frac=0.6,
+            num_actions=action_size,
+        )
+        self.epsilon = self.eps_controller.eps
         
         print("🤖 DDQN Agent created!")
         print(f"🎲 Initial epsilon: {self.epsilon}")
@@ -179,6 +195,12 @@ class DDQNAgent:
             done: Whether episode ended
         """
         self.replay_buffer.add(state, action, reward, next_state, done)
+        # Monitor env step and buffer size; update epsilon per step
+        self.env_steps += 1
+        self.replay_monitor.on_env_step(action, stored_transition=True)
+        self.replay_monitor.on_buffer_size(len(self.replay_buffer))
+        sig = self.replay_monitor.snapshot()
+        self.epsilon, self._eps_details = self.eps_controller.update(self.env_steps, sig)
     
     def replay(self):
         """
@@ -197,7 +219,7 @@ class DDQNAgent:
         if not self.replay_buffer.is_ready(self.batch_size):
             return None
         
-        # Increment step counter
+        # Increment step counter (training step)
         self.step_count += 1
         
         # Only train every N steps for faster learning
@@ -208,8 +230,6 @@ class DDQNAgent:
         sample_result = self.replay_buffer.sample(self.batch_size)
         states, actions, rewards, next_states, dones, weights, indices = sample_result
         
-        # Note: For non-prioritized replay, weights and indices are None
-        
         # Get current Q-values from main network
         current_q_values = self.main_network.predict(states)
         
@@ -219,6 +239,7 @@ class DDQNAgent:
         
         # Compute target Q-values
         targets = current_q_values.copy()
+        td_targets_for_taken_actions = np.zeros(self.batch_size, dtype=np.float32)
         
         for i in range(self.batch_size):
             if dones[i]:
@@ -233,6 +254,20 @@ class DDQNAgent:
             
             # Update target for the action that was taken
             targets[i][actions[i]] = target
+            td_targets_for_taken_actions[i] = target
+        
+        # Compute TD errors for the sampled actions (for stats and PER)
+        gathered_current = current_q_values[np.arange(self.batch_size), actions]
+        td_errors = td_targets_for_taken_actions - gathered_current
+        abs_td_errors = np.abs(td_errors)
+        
+        # Update priorities if using prioritized replay
+        if indices is not None:
+            # Small epsilon added inside buffer implementation
+            self.replay_buffer.update_priorities(indices, abs_td_errors)
+        
+        # Feed TD errors (before fit) to the shared monitor
+        self.replay_monitor.on_train_batch(td_errors)
         
         # Train the main network
         loss = self.main_network.train_on_batch(states, targets)
@@ -246,8 +281,6 @@ class DDQNAgent:
             print(f"🔄 Hard target network update at step {self.training_step} (soft updates happen every step with τ={self.tau})")
             self.target_network.hard_update(self.main_network)
         
-        # Note: Epsilon decay now only happens when reaching the goal
-        
         return loss
     
     def update_epsilon_on_success(self):
@@ -257,6 +290,26 @@ class DDQNAgent:
         """
         if self.epsilon > self.epsilon_min:
             self.epsilon *= self.epsilon_decay
+
+    def update_epsilon_adaptive(self, episode_reward: float, action_counts: Dict[int, int], success: bool = False):
+        """
+        Per-episode hook for the shared adaptive epsilon controller: only updates
+        reward trend statistics. Epsilon itself is updated per env step in remember().
+        """
+        self.replay_monitor.on_episode_end(episode_reward)
+
+    def get_training_metrics(self) -> Dict[str, float]:
+        """Expose recent training metrics for dashboards/logic."""
+        stats = self.replay_buffer.get_statistics()
+        sig = self.replay_monitor.snapshot()
+        return {
+            'epsilon': float(self.epsilon),
+            'buffer_utilization': stats.get('utilization', 0.0),
+            'td_error_mean': float(sig.td_mean),
+            'td_error_std': float(sig.td_std),
+            'reward_ema': float(sig.reward_ema),
+            'action_entropy': float(sig.action_entropy),
+        }
 
     def save_model(self, filepath: str):
         """Save the trained model."""

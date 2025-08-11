@@ -17,12 +17,16 @@ class SimpleGridWorld(Environment):
     overlap with the start or goal positions.
     
     State Representation (Position + Local Observations + Visit History):
-    1. Agent position: [agentX, agentY] (2 elements)
-    2. Goal position: [goalX, goalY] (2 elements)  
+    1. Agent position: [agentX, agentY] (2 elements, normalized 0..1)
+    2. Goal relative direction flags: [isTop, isRight, isBottom, isLeft] (4 elements, binary)
+       - isTop=1 if goal_row < agent_row else 0
+       - isRight=1 if goal_col > agent_col else 0
+       - isBottom=1 if goal_row > agent_row else 0
+       - isLeft=1 if goal_col < agent_row else 0
     3. Surrounding observations within Chebyshev radius N (window size (2N+1)x(2N+1) excluding center): ((2N+1)^2 - 1) elements
        - -1.0 if there is an obstacle or boundary
        - N_visits (0, 1, 2, ...) representing visit count for that position
-    Total state size: 4 + ((2N+1)^2 - 1)
+    Total state size: 6 + ((2N+1)^2 - 1)
     
     Actions: 0=Up, 1=Right, 2=Down, 3=Left
     
@@ -60,11 +64,8 @@ class SimpleGridWorld(Environment):
         self.observation_radius = observation_radius
         self.boundary_only = boundary_only
         
-        # Randomize start and goal positions on creation
-        self._randomize_start_and_goal()
-        
-        # Generate random obstacle positions (never at start or goal)
-        self.obstacles = self._generate_random_obstacles()
+        # Generate a valid world (start, goal, obstacles) with a guaranteed path
+        self._initialize_valid_world()
         
         # Current state
         self.current_pos = self.start_pos
@@ -161,12 +162,52 @@ class SimpleGridWorld(Environment):
         
         return obstacles
 
+    def _is_within_bounds(self, pos):
+        r, c = pos
+        return 0 <= r < self.size and 0 <= c < self.size
+
+    def _has_path(self, start, goal, obstacles):
+        """Breadth-first search to check if a path exists from start to goal avoiding obstacles."""
+        if start == goal:
+            return True
+        from collections import deque
+        visited = set()
+        q = deque([start])
+        visited.add(start)
+        while q:
+            r, c = q.popleft()
+            for dr, dc in [(-1, 0), (0, 1), (1, 0), (0, -1)]:
+                nr, nc = r + dr, c + dc
+                nxt = (nr, nc)
+                if not self._is_within_bounds(nxt):
+                    continue
+                if nxt in obstacles or nxt in visited:
+                    continue
+                if nxt == goal:
+                    return True
+                visited.add(nxt)
+                q.append(nxt)
+        return False
+
+    def _initialize_valid_world(self, max_attempts: int = 200):
+        """Generate start, goal and obstacles ensuring a valid path exists. Regenerates until connected or fallback."""
+        attempts = 0
+        while attempts < max_attempts:
+            self._randomize_start_and_goal()
+            obstacles = self._generate_random_obstacles()
+            if self._has_path(self.start_pos, self.goal_pos, obstacles):
+                self.obstacles = obstacles
+                return
+            attempts += 1
+            # startup_message(f"{self.name}⚠️ Recreating world {attempts}/{max_attempts} attempt.")
+        # Fallback: keep start/goal and clear obstacles to guarantee a path
+        self.obstacles = set()
+        startup_message(f"{self.name}⚠️ Failed to create a connected world after {max_attempts} attempts. Falling back to no obstacles.")
+
     def reset(self):
         """Reset environment to starting state and randomize start, goal, and obstacles."""
-        # New random start and goal for each episode
-        self._randomize_start_and_goal()
-        # Generate new random obstacles for this episode (excluding start/goal)
-        self.obstacles = self._generate_random_obstacles()
+        # Generate new random start/goal/obstacles with a guaranteed path
+        self._initialize_valid_world()
         
         # Set current state
         self.current_pos = self.start_pos
@@ -269,14 +310,15 @@ class SimpleGridWorld(Environment):
         """
         Convert environment to state representation with position and visit history.
         
-        State format: [agentX, agentY, goalX, goalY, surrounding observations (radius=N)]
-        - Agent and goal positions are normalized to [0, 1] range
+        State format: [agentX, agentY, isTop, isRight, isBottom, isLeft, surrounding observations (radius=N)]
+        - Agent position (X then Y) normalized to [0, 1]
+        - Goal relative direction flags are binary indicators
         - Surrounding observations within a Chebyshev radius of N ((2N+1)x(2N+1) excluding center):
           * -1.0 if there is an obstacle or boundary
           * Visit count (0, 1, 2, ...) for that position
         
         Returns:
-            np.array: State vector of size 4 + ((2N+1)^2 - 1)
+            np.array: State vector of size 6 + ((2N+1)^2 - 1)
         """
         agent_row, agent_col = self.current_pos
         goal_row, goal_col = self.goal_pos
@@ -286,9 +328,9 @@ class SimpleGridWorld(Environment):
             agent_col / (self.size - 1),  # agentX (normalized)
             agent_row / (self.size - 1),  # agentY (normalized) 
             1 if goal_row < agent_row else 0,   # isTop
-            1 if goal_col < agent_col else 0,   # isLeft
-            1 if goal_row > agent_row else 0,   # isBottom
             1 if goal_col > agent_col else 0,   # isRight
+            1 if goal_row > agent_row else 0,   # isBottom
+            1 if goal_col < agent_col else 0,   # isLeft
         ]
         
         # Surrounding observations within radius N
@@ -377,7 +419,7 @@ class SimpleGridWorld(Environment):
         Extract the agent position from a state vector.
         
         Args:
-            state: State observation [agentX, agentY, goalX, goalY, local obs of size ((2N+1)^2 - 1)]
+            state: State observation [agentX, agentY, isTop, isRight, isBottom, isLeft, local obs]
             
         Returns:
             tuple: (row, col) denormalized position
