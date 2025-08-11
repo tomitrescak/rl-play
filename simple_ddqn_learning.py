@@ -417,12 +417,11 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
                 # Create a demo environment to get the render function
                 
                 visualizer = LiveTrainingVisualizer(
-                    environment=SimpleGridWorld,
                     num_graphs=4, 
                     grid_size=env.size,
                 )
                 demo_thread = visualizer.start_async_demo_thread(
-                    agent_ref, training_status, training_data_ref
+                    lambda: SimpleGridWorld(), agent_ref, training_status, training_data_ref
                 )
                 print("🎬 Live visualization with async demonstration started!")
             except Exception as e:
@@ -593,7 +592,7 @@ def visualize_loaded_model(model_path):
     keras.config.enable_unsafe_deserialization()
     
     # Initialize environment
-    env = SimpleGridWorld()
+    env = SimpleGridWorld(size=10, num_obstacles=10)
     
     # Create agent with same configuration as training
     agent = SimpleDDQNAgent(
@@ -625,7 +624,6 @@ def visualize_loaded_model(model_path):
     
     # Create visualizer and run demonstration
     visualizer = LiveTrainingVisualizer(
-        environment=SimpleGridWorld,
         num_graphs=4, 
         grid_size=env.size
     )
@@ -644,11 +642,15 @@ def visualize_loaded_model(model_path):
         }
         
         # Run synchronous demonstration (blocks until window is closed)
-        visualizer.run_sync_demo(
-            agent=agent,
-            training_data=dummy_training_data,
-            episode_num="final"
-        )
+        while True:
+            visualizer.run_sync_demo(
+                env,
+                agent=agent,
+                training_data=dummy_training_data,
+                episode_num="final",
+                max_steps=100
+            )
+            time.sleep(1)  # Small delay to prevent busy-waiting
         
         print("✅ Visualization completed!")
         
@@ -749,13 +751,13 @@ def main():
             
             # Create demo environment and visualizer for final demo
             final_visualizer = LiveTrainingVisualizer(
-                environment=SimpleGridWorld,
                 num_graphs=4, 
                 grid_size=env.size
             )
             
             # Run synchronous demo (will wait for user to close window)
             final_visualizer.run_sync_demo(
+                env,
                 agent,
                 final_training_data, 
                 len(scores)

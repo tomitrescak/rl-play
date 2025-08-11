@@ -31,7 +31,7 @@ class LiveTrainingVisualizer:
     - Customizable grid rendering function
     """
     
-    def __init__(self, environment, num_graphs: int = 4, grid_size: int = 5):
+    def __init__(self, num_graphs: int = 4, grid_size: int = 5):
         """
         Initialize the live training visualizer.
         
@@ -41,10 +41,9 @@ class LiveTrainingVisualizer:
             grid_render_function (Callable): Function to render the grid environment (MANDATORY)
         """
 
-        
         self.num_graphs = num_graphs
         self.grid_size = grid_size
-        self.env_class: type[Environment] = environment
+
         
         # Calculate dimensions
         self.cell_size = 80
@@ -359,7 +358,7 @@ class LiveTrainingVisualizer:
                 self._running = False
                 return False
     
-    def start_async_demo_thread(self, agent_ref, training_status, training_data_ref=None):
+    def start_async_demo_thread(self, env: Callable, agent_ref, training_status, training_data_ref=None):
         """
         Start the asynchronous demonstration thread.
         
@@ -376,14 +375,14 @@ class LiveTrainingVisualizer:
         
         demo_thread = threading.Thread(
             target=self.run_async_demo,
-            args=(agent_ref, training_status, training_data_ref),
+            args=(env, agent_ref, training_status, training_data_ref),
             daemon=True
         )
         demo_thread.start()
         print("🎬 Async demonstration thread started by visualizer!")
         return demo_thread
     
-    def run_async_demo(self, agent_ref, training_status, training_data_ref=None):
+    def run_async_demo(self, env_init: Environment, agent_ref, training_status, training_data_ref=None):
         """
         Continuously demonstrate the agent's current policy in a separate thread during training.
         
@@ -393,13 +392,13 @@ class LiveTrainingVisualizer:
             training_data_ref: Optional dictionary with training metrics for live plotting
             env_class: Environment class to create demonstration environment (mandatory)
         """
-        if self.env_class is None:
-            raise ValueError("env_class parameter is mandatory and cannot be None")
-            
+        if env_init is None:
+            raise ValueError("env parameter is mandatory and cannot be None")
+        
+        demo_env = env_init()  # Create a new environment instance
         print("🎬 Starting continuous async demonstration thread...")
         
         # Create a separate environment for demonstrations
-        demo_env = self.env_class()
         self.grid_render_function = demo_env.render_grid  # Use the environment's render function
 
         demo_count = 0
@@ -444,7 +443,7 @@ class LiveTrainingVisualizer:
             demo_env.close()
             print(f"🎬 Async demonstration thread stopped after {demo_count} demos.")
     
-    def run_sync_demo(self, agent, training_data=None, episode_num=None):
+    def run_sync_demo(self, demo_env: Environment, agent, training_data=None, episode_num=None, close=False, max_steps=20):
         """
         Run a single synchronous demonstration of the agent's current policy.
         
@@ -457,13 +456,14 @@ class LiveTrainingVisualizer:
         Returns:
             bool: Whether the demo completed successfully
         """
-        if self.env_class is None:
-            raise ValueError("env_class parameter is mandatory and cannot be None")
-            
+        if demo_env is None:
+            raise ValueError("env parameter is mandatory and cannot be None")
+
+        demo_env.reset();   
         print("🎬 Running synchronous demonstration...")
         
         # Create a separate environment for demonstrations
-        demo_env = self.env_class()
+        
         self.grid_render_function = demo_env.render_grid  # Use the environment's render function
         
         # Create training status for the demo
@@ -474,35 +474,37 @@ class LiveTrainingVisualizer:
             success = self._run_demo_episode(
                 demo_env, agent, episode_num or 0, 
                 training_data, training_status, 1, 
-                is_sync=True
+                is_sync=True,
+                max_steps=max_steps
             )
             
-            # Wait for user to close the window
-            print("🎮 Demo complete! Close the visualization window to continue...")
-            while self.is_running():
-                try:
-                    for event in pygame.event.get():
-                        if event.type == pygame.QUIT:
-                            self._running = False
-                            break
-                    time.sleep(0.1)
-                except pygame.error as e:
-                    print(f"🚫 Pygame error in event loop: {e}")
-                    break
-                except Exception as e:
-                    print(f"🚫 Error in event loop: {e}")
-                    break
+            # # Wait for user to close the window
+            # print("🎮 Demo complete! Close the visualization window to continue...")
+            # while self.is_running():
+            #     try:
+            #         for event in pygame.event.get():
+            #             if event.type == pygame.QUIT:
+            #                 self._running = False
+            #                 break
+            #         time.sleep(0.1)
+            #     except pygame.error as e:
+            #         print(f"🚫 Pygame error in event loop: {e}")
+            #         break
+            #     except Exception as e:
+            #         print(f"🚫 Error in event loop: {e}")
+            #         break
                 
         except Exception as e:
             print(f"🚫 Error in sync demonstration: {e}")
             
         finally:
-            demo_env.close()
-            self.close()
+            if close:
+                demo_env.close()
+                self.close()
             
         return True
     
-    def _run_demo_episode(self, demo_env, agent, episode_num, training_data_ref, training_status, demo_count, is_sync=False):
+    def _run_demo_episode(self, demo_env, agent, episode_num, training_data_ref, training_status, demo_count, is_sync=False, max_steps=20):
         """
         Common method to run a single demonstration episode.
         
@@ -522,7 +524,6 @@ class LiveTrainingVisualizer:
         state = demo_env.reset()
         total_reward = 0
         demo_steps = 0
-        max_steps = 20
         
         # Create episode info
         episode_info = {
