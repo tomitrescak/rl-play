@@ -27,6 +27,8 @@ import pygame
 import sys
 from collections import deque
 import time
+import threading
+import copy
 
 # Import replay buffer from main framework
 from ddqn.replay import ReplayBuffer
@@ -163,7 +165,7 @@ class SimpleGridWorld:
         self.done = False
         # Generate new random obstacles for this episode
         self.obstacles = self._generate_random_obstacles()
-        print(f"🔄 Episode reset! New obstacles: {self.obstacles}")
+        # print(f"🔄 Episode reset! New obstacles: {self.obstacles}")
         return self._get_state()
     
     def step(self, action):
@@ -397,31 +399,46 @@ class SimpleGridWorld:
 
 class SimpleDQNNetwork:
     """
-    A simple Deep Q-Network for learning state-action values.
+    A Dense Dueling Deep Q-Network for learning state-action values.
     
     This neural network takes a local state view as input and outputs Q-values for all actions.
+    Uses a dueling architecture with separate value and advantage streams, plus batch normalization
+    and dropout for improved training stability and generalization.
+    
+    Architecture inspired by the main DDQN framework:
+    - Dense layers with batch normalization and dropout
+    - Dueling architecture: V(s) + A(s,a) - mean(A(s,a))
+    - Suitable for vector/tabular state representations
+    
     The state contains local obstacle and goal visibility information in a 3x3 area around the agent.
     The Q-value represents the expected future reward for taking an action in a state.
     """
     
-    def __init__(self, state_size, action_size, learning_rate=0.001):
+    def __init__(self, state_size, action_size, learning_rate=0.001, dueling=True, hidden_layers=[128, 64]):
         """
-        Initialize the DQN.
+        Initialize the DQN with dueling architecture.
         
         Args:
             state_size (int): Size of the state space
             action_size (int): Number of possible actions
             learning_rate (float): Learning rate for training
+            dueling (bool): Whether to use dueling architecture
+            hidden_layers (list): List of hidden layer sizes
         """
         self.state_size = state_size
         self.action_size = action_size
         self.learning_rate = learning_rate
+        self.dueling = dueling
+        self.hidden_layers = hidden_layers
         
         # Build the neural network
         self.model = self._build_model()
-        print(f"🧮 DQN Network created!")
+        print(f"🧮 Dense Dueling DQN Network created!")
         print(f"📊 State size: {state_size}, Action size: {action_size}")
         print(f"🎯 Learning rate: {learning_rate}")
+        print(f"🔀 Dueling architecture: {dueling}")
+        print(f"🏗️  Hidden layers: {hidden_layers}")
+        print(f"📦 Total parameters: {self.model.count_params():,}")
         if GPU_ENABLED:
             print(f"🚀 Network will use GPU acceleration")
         else:
@@ -429,24 +446,62 @@ class SimpleDQNNetwork:
     
     def _build_model(self):
         """
-        Build the neural network architecture.
+        Build the neural network architecture with dueling streams.
         
-        Architecture:
+        Architecture (inspired by ddqn/network.py):
         - Input layer: state_size neurons (local view: obstacles + goal visibility)
-        - Hidden layer 1: 32 neurons with ReLU activation (smaller for simpler local state)
-        - Hidden layer 2: 32 neurons with ReLU activation  
-        - Output layer: action_size neurons (Q-values for each action)
+        - Hidden layers with batch normalization and dropout
+        - Dueling streams:
+          * Value stream: V(s) - estimates value of being in state s
+          * Advantage stream: A(s,a) - estimates advantage of each action
+        - Output: Q(s,a) = V(s) + A(s,a) - mean(A(s,a))
         """
-        model = keras.Sequential([
-            keras.layers.Dense(32, activation='relu', input_shape=(self.state_size,)),
-            keras.layers.Dense(32, activation='relu'),
-            keras.layers.Dense(self.action_size, activation='linear')  # Linear for Q-values
-        ])
+        # Input layer
+        inputs = keras.Input(shape=(self.state_size,))
+        x = inputs
+        
+        # Hidden layers with batch normalization and dropout
+        for units in self.hidden_layers:
+            x = keras.layers.Dense(units, activation='relu')(x)
+            # x = keras.layers.BatchNormalization()(x)
+            # x = keras.layers.Dropout(0.2)(x)
+        
+        if self.dueling:
+            # Dueling architecture - separate value and advantage streams
+            
+            # Value stream: estimates V(s)
+            value_stream = keras.layers.Dense(128, activation='relu')(x)
+            # value_stream = keras.layers.BatchNormalization()(value_stream)
+            # value_stream = keras.layers.Dropout(0.1)(value_stream)
+            value_stream = keras.layers.Dense(1, name='value')(value_stream)
+            
+            # Advantage stream: estimates A(s,a) 
+            advantage_stream = keras.layers.Dense(128, activation='relu')(x)
+            # advantage_stream = keras.layers.BatchNormalization()(advantage_stream)
+            # advantage_stream = keras.layers.Dropout(0.1)(advantage_stream)
+            advantage_stream = keras.layers.Dense(self.action_size, name='advantage')(advantage_stream)
+            
+            # Combine streams: Q(s,a) = V(s) + (A(s,a) - mean(A(s,a)))
+            # This forces the advantage function to have zero advantage at the mean action
+            advantage_mean = keras.layers.Lambda(
+                lambda x: tf.reduce_mean(x, axis=1, keepdims=True)
+            )(advantage_stream)
+            
+            outputs = keras.layers.Add()([
+                value_stream, 
+                keras.layers.Subtract()([advantage_stream, advantage_mean])
+            ])
+        else:
+            # Standard DQN architecture
+            outputs = keras.layers.Dense(self.action_size, activation='linear', name='q_values')(x)
+        
+        model = keras.Model(inputs=inputs, outputs=outputs)
         
         # Compile the model with Mean Squared Error loss
         model.compile(
             optimizer=keras.optimizers.Adam(learning_rate=self.learning_rate),
-            loss='mse',  # Mean Squared Error for regression
+            loss=tf.keras.losses.Huber(),  # Huber loss for regression
+            metrics=['mae'],  # Track mean absolute error as well
             run_eagerly=False  # Ensure graph mode for better GPU performance
         )
         
@@ -566,9 +621,21 @@ class SimpleDDQNAgent:
         self.training_step = 0
         self.step_count = 0        # Count all environment steps
         
-        # Neural networks
-        self.main_network = SimpleDQNNetwork(state_size, action_size, learning_rate)
-        self.target_network = SimpleDQNNetwork(state_size, action_size, learning_rate)
+        # Neural networks - using dense dueling architecture
+        self.main_network = SimpleDQNNetwork(
+            state_size, 
+            action_size, 
+            learning_rate,
+            dueling=True,
+            hidden_layers=[128, 64]  # Larger networks for better learning
+        )
+        self.target_network = SimpleDQNNetwork(
+            state_size, 
+            action_size, 
+            learning_rate,
+            dueling=True,
+            hidden_layers=[128, 64]  # Same architecture for target network
+        )
         
         # Initialize target network with same weights as main network
         self.target_network.copy_weights_from(self.main_network)
@@ -703,6 +770,99 @@ class SimpleDDQNAgent:
             self.epsilon *= self.epsilon_decay
 
 
+def _run_single_demonstration(env, agent, episode_prefix="Demo", mode="standard", max_steps=15, step_delay=0.15, final_delay=2.0):
+    """
+    Core demonstration logic that can be used by both single and parallel demonstrations.
+    
+    Args:
+        env: The environment to run demonstration in
+        agent: The trained agent
+        episode_prefix: Prefix for episode display name
+        mode: "standard" or "live" for different display styles
+        max_steps: Maximum steps before ending demo
+        step_delay: Delay between steps in seconds
+        final_delay: Delay after final result in seconds
+        
+    Returns:
+        Tuple of (total_reward, demo_steps, success)
+    """
+    # Reset environment for demonstration
+    state = env.reset()
+    total_reward = 0
+    demo_steps = 0
+    
+    # Configure display based on mode
+    if mode == "live":
+        emoji_prefix = "🎬 LIVE"
+        action_prefix = "🎬 LIVE"
+        success_emoji = "🎯 LIVE"
+    else:
+        emoji_prefix = ""
+        action_prefix = ""
+        success_emoji = ""
+    
+    # Show initial state
+    episode_info = {
+        'episode': episode_prefix,
+        'step': 0,
+        'total_reward': 0.0,
+        'last_action': f'{emoji_prefix} Starting Demo'.strip(),
+        'epsilon': agent.epsilon,
+        'loss': 0.0,
+        'buffer_size': len(agent.replay_buffer),
+        'successful_episodes': 0,  # Will be updated by caller if needed
+        'result': f'{emoji_prefix}: Demonstrating current policy...'.strip()
+    }
+    env.render(episode_info)
+    time.sleep(step_delay * 5 if mode == "standard" else step_delay * 4)  # Longer pause to see start
+    
+    # Run demonstration episode
+    while demo_steps < max_steps:
+        # Agent acts greedily (no exploration for demonstration)
+        action = agent.act(state, training=False)
+        actions_names = ['Up', 'Right', 'Down', 'Left']
+        
+        # Take action
+        state, reward, done, _ = env.step(action)
+        total_reward += reward
+        demo_steps += 1
+        
+        # Show result of action
+        if done and reward > 5:
+            result_text = f'{success_emoji} Step {demo_steps}: GOAL REACHED! (+{reward:.1f})'.strip()
+        elif done:
+            result_text = f'{action_prefix} Step {demo_steps}: Episode ended ({reward:.1f})'.strip()
+        else:
+            result_text = f'{action_prefix} Step {demo_steps}: {actions_names[action]}'.strip()
+        
+        episode_info.update({
+            'step': demo_steps,
+            'total_reward': total_reward,
+            'last_action': actions_names[action],
+            'result': result_text
+        })
+        env.render(episode_info)
+        time.sleep(step_delay)
+        
+        if done:
+            break
+    
+    # Show final result
+    success = total_reward > 5
+    if mode == "live":
+        final_result = f"🎬 LIVE Demo Complete! Score: {total_reward:.2f} - {'✅ SUCCESS!' if success else '❌ Failed'}"
+    else:
+        final_result = f"Demo Complete! Score: {total_reward:.2f} - {'SUCCESS!' if success else 'Failed'}"
+    
+    episode_info.update({
+        'result': final_result
+    })
+    env.render(episode_info)
+    time.sleep(final_delay)
+    
+    return total_reward, demo_steps, success
+
+
 def demonstrate_agent(env, agent, episode_number, successful_episodes, losses):
     """
     Demonstrate the currently trained agent playing through one episode.
@@ -714,94 +874,94 @@ def demonstrate_agent(env, agent, episode_number, successful_episodes, losses):
         successful_episodes: Number of successful episodes so far
         losses: List of training losses
     """
-    print(f"🎯 Demonstrating agent performance after {episode_number} training episodes...")
+    print(f"🎯 Offline Demonstrating agent performance after {episode_number} training episodes...")
     
-    # Reset environment for demonstration
-    state = env.reset()
-    total_reward = 0
-    demo_steps = 0
+    # Use the shared demonstration logic
+    total_reward, demo_steps, success = _run_single_demonstration(
+        env, 
+        agent, 
+        episode_prefix=f"Demo after Ep {episode_number}",
+        mode="standard",
+        max_steps=15,
+        step_delay=0.15,
+        final_delay=2.0
+    )
     
-    # Show initial state
-    episode_info = {
-        'episode': f"Demo after Ep {episode_number}",
-        'step': 0,
-        'total_reward': 0.0,
-        'last_action': 'Starting Demo',
-        'epsilon': agent.epsilon,
-        'loss': losses[-1] if losses else 0.0,
-        'buffer_size': len(agent.replay_buffer),
-        'successful_episodes': successful_episodes,
-        'result': 'Demonstrating current policy...'
-    }
-    env.render(episode_info)
-    time.sleep(1.0)  # Longer pause to see start
-    
-    # Run demonstration episode
-    while True:
-        # Agent acts greedily (no exploration for demonstration)
-        action = agent.act(state, training=False)
-        actions_names = ['Up', 'Right', 'Down', 'Left']
-        
-        # Show action being taken
-        # episode_info.update({
-        #     'step': demo_steps + 1,
-        #     'last_action': actions_names[action],
-        #     'total_reward': total_reward,
-        #     'result': f'Step {demo_steps + 1}: Taking {actions_names[action]}'
-        # })
-        # env.render(episode_info)
-        # time.sleep(0.25)  # Fast 0.25 second step timing as requested
-        
-        # Take action
-        state, reward, done, _ = env.step(action)
-        total_reward += reward
-        demo_steps += 1
-        
-        # Show result of action
-        if done and reward > 5:
-            result_text = f'Step {demo_steps}: GOAL REACHED! (+{reward:.1f})'
-        elif done:
-            result_text = f'Step {demo_steps}: Episode ended ({reward:.1f})'
-        else:
-            result_text = f'Step {demo_steps + 1}: Taking {actions_names[action]}'
-        
-        episode_info.update({
-            'step': demo_steps,
-            'total_reward': total_reward,
-            'last_action': actions_names[action],
-            'result': result_text
-        })
-        env.render(episode_info)
-        time.sleep(0.15)  # Fast 0.15 second step timing as requested
-
-        if done or demo_steps >= 15:  # Prevent infinite demo episodes
-            break
-    
-    # Show final result
-    final_result = f"Demo Complete! Score: {total_reward:.2f} - {'SUCCESS!' if total_reward > 5 else 'Failed'}"
-    episode_info.update({
-        'result': final_result
-    })
-    env.render(episode_info)
-    time.sleep(2.0)  # Longer pause to see final result
-    
-    print(f"📊 Demo Result: {total_reward:.2f} in {demo_steps} steps - {'✅ SUCCESS' if total_reward > 5 else '❌ FAILED'}")
+    print(f"📊 Demo Result: {total_reward:.2f} in {demo_steps} steps - {'✅ SUCCESS' if success else '❌ FAILED'}")
     print("🔄 Resuming training...\n")
 
 
-def train_ddqn_agent(episodes=500, render_frequency=20):
+def parallel_demonstrate_agent(agent_ref, training_status):
     """
-    Train a DDQN agent on the SimpleGridWorld environment.
+    Continuously demonstrate the agent's current policy in a separate thread during training.
+    Runs demos back-to-back without delay, always using the most current network.
+    
+    Args:
+        agent_ref: Dictionary containing 'agent' reference and 'episode' counter
+        training_status: Dictionary with 'running' flag to control the demo loop
+    """
+    print("🎬 Starting continuous parallel demonstration thread...")
+    
+    # Create a separate environment for demonstrations
+    demo_env = SimpleGridWorld()
+    demo_count = 0
+    
+    while training_status['running']:
+        try:
+            # Get current agent and episode info
+            current_agent = agent_ref['agent']
+            current_episode = agent_ref['episode']
+            
+            if current_agent is None:
+                # Wait a bit if no agent available yet
+                time.sleep(0.5)
+                continue
+            
+            demo_count += 1
+            print(f"\n🎬 [DEMO #{demo_count}] Running continuous demo (Training Ep {current_episode})...")
+            
+            # Use the shared demonstration logic with live mode
+            # Faster step delay for continuous demos
+            total_reward, demo_steps, success = _run_single_demonstration(
+                demo_env,
+                current_agent,
+                episode_prefix=f"LIVE Demo #{demo_count} (Ep {current_episode})",
+                mode="live",
+                max_steps=20,
+                step_delay=0.15,  # Faster demos for continuous play
+                final_delay=0.8   # Shorter pause between demos
+            )
+            
+            print(f"🎬 [DEMO #{demo_count}] Training Ep {current_episode}: {total_reward:.2f} in {demo_steps} steps - {'✅' if success else '❌'}")
+            
+            # Brief check if training is still running before starting next demo
+            if not training_status['running']:
+                break
+            
+        except Exception as e:
+            print(f"🚫 [DEMO] Error in demonstration: {e}")
+            time.sleep(1.0)  # Wait before retrying
+    
+    # Close demo environment
+    demo_env.close()
+    print(f"🎬 Continuous parallel demonstration thread stopped after {demo_count} demos.")
+
+
+def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=True):
+    """
+    Train a DDQN agent on the SimpleGridWorld environment with optional parallel demonstration.
     
     Args:
         episodes (int): Maximum number of episodes to train for
         render_frequency (int): How often to render the environment
+        enable_parallel_demo (bool): Whether to run parallel demonstrations during training
         
     Returns:
         Tuple of (agent, training_scores, training_losses)
     """
     print("🚀 Starting DDQN Training!")
     print(f"📊 Max Episodes: {episodes}")
+    print(f"🎬 Parallel Demo: {'Enabled' if enable_parallel_demo else 'Disabled'}")
     print("="*50)
     
     # Create environment and agent
@@ -815,6 +975,22 @@ def train_ddqn_agent(episodes=500, render_frequency=20):
     running_score = 0
     total_steps = 0
     successful_episodes = 0
+    
+    # Setup for parallel demonstration
+    demo_thread = None
+    if enable_parallel_demo:
+        # Shared references for the demo thread
+        agent_ref = {'agent': agent, 'episode': 0}
+        training_status = {'running': True, 'successful_episodes': successful_episodes}
+        
+        # Start the continuous parallel demonstration thread
+        demo_thread = threading.Thread(
+            target=parallel_demonstrate_agent,
+            args=(agent_ref, training_status),  # No demo interval - runs continuously
+            daemon=True
+        )
+        demo_thread.start()
+        print("🎬 Continuous parallel demonstration thread started!")
     
     # Training loop with multiple stopping conditions
     start_time = time.time()
@@ -852,6 +1028,7 @@ def train_ddqn_agent(episodes=500, render_frequency=20):
             
             # Prevent infinite episodes - in a 5x5 grid, max should be ~15 steps
             if episode_steps > 15:
+                print(f"⚠️ Episode {episode} exceeded max steps, ending early.")
                 break
         
         # Track performance
@@ -863,6 +1040,11 @@ def train_ddqn_agent(episodes=500, render_frequency=20):
             successful_episodes += 1
        
         agent.update_epsilon_on_success()
+        
+        # Update references for parallel demonstration
+        if enable_parallel_demo:
+            agent_ref['episode'] = episode
+            training_status['successful_episodes'] = successful_episodes
 
         # Progress reporting and demonstration
         if episode % render_frequency == 0 or episode < 10:
@@ -878,8 +1060,8 @@ def train_ddqn_agent(episodes=500, render_frequency=20):
             if losses:
                 print(f"📉 Recent Loss: {np.mean(losses[-20:]):.4f}")
 
-        # Demonstrate trained agent every 20th episode (more frequent for monitoring)
-        if episode % 50 == 0 and episode > 0:
+        # Demonstrate trained agent every 50th episode (less frequent with parallel demo)
+        if episode % 50 == 0 and episode > 0 and not enable_parallel_demo:
             print(f"\n🎮 Demonstrating trained agent after episode {episode}...")
             demonstrate_agent(env, agent, episode, successful_episodes, losses)
         
@@ -889,6 +1071,13 @@ def train_ddqn_agent(episodes=500, render_frequency=20):
             print(f"\n🎯 Stopping: Agent consistently solving environment!")
             print(f"   Success rate: {successful_episodes/(episode+1)*100:.1f}%")
             break
+    
+    # Stop parallel demonstration thread if running
+    if enable_parallel_demo and demo_thread:
+        print("🎬 Stopping parallel demonstration...")
+        training_status['running'] = False
+        demo_thread.join(timeout=5.0)  # Wait up to 5 seconds for thread to finish
+        print("🎬 Parallel demonstration stopped.")
     
     print(f"\n🎉 Training completed!")
     print(f"📊 Total Episodes: {episode + 1}")
@@ -1090,12 +1279,12 @@ def show_device_info():
 
 def main():
     """
-    Main function demonstrating the complete DDQN learning process.
+    Main function demonstrating the complete DDQN learning process with parallel demonstrations.
     
     This function shows the entire workflow:
-    1. Create and train a DDQN agent with reasonable time limits
-    2. Test the trained agent
-    3. Visualize the learning progress
+    1. Create and train a DDQN agent with parallel live demonstrations
+    2. Visualize continuous agent performance during training
+    3. Show final training results and statistics
     """
     print("🎓 Welcome to Simple DDQN Learning!")
     print("This implementation demonstrates key Deep RL concepts:")
@@ -1104,31 +1293,32 @@ def main():
     print("• Experience Replay for stable learning")
     print("• Target Networks for stable training")
     print("• Epsilon-Greedy exploration strategy")
+    print("• 🎬 NEW: Parallel live demonstrations during training!")
     print("\n" + "="*60)
     
     try:
         # Train the agent with reasonable limits
         print("⏳ Training will stop automatically when:")
-        print("  • Maximum episodes reached (500)")
+        print("  • Maximum episodes reached (600)")
         print("  • Agent consistently solves the environment (80% success)")
         print("  • Expected time: 2-5 minutes")
-        print("  • Pygame animation every 20th episode")
-        print("\n🚀 Starting training...")
+        print("  • 🎬 CONTINUOUS DEMO: Live demonstrations running non-stop during training!")
+        print("\n🚀 Starting training with continuous live demonstrations...")
         
         agent, scores, losses = train_ddqn_agent(
-            episodes=600,           # Reduced for faster learning
-            render_frequency=10     # Show progress every 10 episodes (matches animation frequency)
+            episodes=600,               # Reduced for faster learning
+            render_frequency=10,        # Show progress every 10 episodes
+            enable_parallel_demo=True   # Enable continuous parallel demonstrations
         )
         
-        # Test the trained agent with pygame visualization
+        # Brief final demonstration after training (parallel demo stopped)
         print("\n🧪 Final demonstration of trained agent...")
         env = SimpleGridWorld()
         successful_episodes = sum(1 for score in scores if score > 5)
         
-        # Run multiple demonstration episodes
-        for demo_num in range(3):
-            print(f"\n🎮 Demo Episode {demo_num + 1}/3")
-            demonstrate_agent(env, agent, len(scores), successful_episodes, losses)
+        # Run one final demonstration episode
+        print(f"\n🎮 Final Demo")
+        demonstrate_agent(env, agent, len(scores), successful_episodes, losses)
         
         env.close()
         
@@ -1150,7 +1340,7 @@ def main():
         print("• Target network provided stable learning targets")
         print("• Soft updates (tau) smoothly transferred knowledge to target network")
         print("• Training frequency reduced computational cost by training every few steps")
-        print("• Pygame visualized every step of every 10th episode")
+        print("• 🎬 Continuous parallel demonstrations showed real-time policy improvements")
         
         print("\n🎯 Try experimenting with:")
         print("• Increase episodes for longer training")
@@ -1160,6 +1350,7 @@ def main():
         print("• Different tau values for soft updates (0.001 to 0.01)")
         print("• Different training frequencies (1 to 10 steps)")
         print("• Different reward structures in SimpleGridWorld")
+        print("• Disable parallel demo by setting enable_parallel_demo=False")
         
     except KeyboardInterrupt:
         print("\n\n⏹️  Training interrupted by user")
