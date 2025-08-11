@@ -9,8 +9,29 @@ features to make the code easier to understand and learn from.
 Key Learning Concepts Covered:
 1. Deep Q-Networks (DQN) - Using neural networks to approximate Q-values
 2. Double DQN - Using two networks to reduce overestimation bias
-3. Experience Replay - Storing and replaying past experiences for training
-4. Target Networks - Using a separate network for stable target computation
+3. Experience Replay - Storing and replaying past experiences for     # Parse command-line arguments
+    parser = argparse.ArgumentParser(description='Train a DDQN agent on SimpleGridWorld')
+    parser.add_argument('--episodes', type=int, default=600, 
+                       help='Maximum number of episodes to train (default: 600)')
+    parser.add_argument('--save-frequency', type=int, default=50, 
+                       help='Save model every N episodes (0 to disable, default: 50)')
+    parser.add_argument('--save-name', type=str, default='ddqn_model', 
+                       help='Base name for saved model files (default: ddqn_model)')
+    parser.add_argument('--render-frequency', type=int, default=10,
+                       help='Show progress every N episodes (default: 10)')
+    parser.add_argument('--disable-demo', action='store_true',
+                       help='Disable parallel demonstration during training')
+    parser.add_argument('--disable-plots', action='store_true',
+                       help='Disable live plots during training')
+    parser.add_argument('--load-model', type=str, default=None,
+                       help='Load a trained model from path and visualize execution only (skips training)')rget Networks - Using a separate network f        # Train the agent with reasonable limits
+        print("⏳ Training will stop automatically when:")
+        print(f"  • Maximum episodes reached ({args.episodes})")
+        print("  • Agent consistently solves the environment (80% success)")
+        print("  • Expected time: 2-5 minutes")
+        print("  • 📈 LIVE PLOTS: Real-time training visualization with interactive plots!")
+        print("  • 📊 See environment, episode info, and training metrics live!")
+        print("\n🚀 Starting training with live visualization...")e target computation
 5. Epsilon-Greedy Exploration - Balancing exploration vs exploitation
 6. Soft Target Updates (Tau) - Smoothly updating target network weights
 7. Training Frequency - Controlling computational efficiency by training every N steps
@@ -24,6 +45,7 @@ import tensorflow as tf
 from tensorflow import keras
 import random
 import sys
+import argparse
 from collections import deque
 import time
 import threading
@@ -119,6 +141,7 @@ class SimpleDDQNAgent:
         self.target_update_freq = 100  # Less frequent target updates for stability
         self.tau = 0.001           # Soft update parameter for target network (τ)
         self.train_frequency = 3   # Train every N steps to speed up learning
+        self.l2_regularization = 0.01  # Optional L2 regularization coefficient
         
         # Training tracking
         self.training_step = 0
@@ -143,6 +166,9 @@ class SimpleDDQNAgent:
             dueling=True,
             use_gpu=GPU_ENABLED
         )
+
+        if self.l2_regularization > 0:
+            self._add_l2_regularization(self.l2_regularization)
         
         # Initialize target network with same weights as main network
         self.target_network.hard_update(self.main_network)
@@ -158,6 +184,20 @@ class SimpleDDQNAgent:
         print(f"🔧 Tau (soft update): {self.tau}")
         print(f"🔄 Target update frequency: {self.target_update_freq}")
         print(f"⚡ Train frequency: every {self.train_frequency} steps")
+        print(f"⚖️ L2 Regularization: {'Enabled' if self.l2_regularization > 0 else 'Disabled'}")
+        print("Input shape:", (state_size,))
+        print("Output shape:", action_size)
+
+    def _add_l2_regularization(self, l2_coeff: float):
+        """Add L2 regularization to the networks."""
+        for layer in self.main_network.model.layers:
+            if hasattr(layer, 'kernel_regularizer'):
+                layer.kernel_regularizer = tf.keras.regularizers.l2(l2_coeff)
+        
+        for layer in self.target_network.model.layers:
+            if hasattr(layer, 'kernel_regularizer'):
+                layer.kernel_regularizer = tf.keras.regularizers.l2(l2_coeff)
+    
     
     def act(self, state, training=True):
         """
@@ -310,12 +350,18 @@ class SimpleDDQNAgent:
         if self.epsilon > self.epsilon_min:
             self.epsilon *= self.epsilon_decay
 
+    def save_model(self, filepath: str):
+        """Save the trained model."""
+        self.main_network.save(f"{filepath}_main")
+        self.target_network.save(f"{filepath}_target")
+    
+    def load_model(self, filepath: str):
+        """Load a trained model."""
+        self.main_network.load(f"{filepath}_main")
+        self.target_network.load(f"{filepath}_target")
 
-
-
-
-
-def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=True, enable_live_plots=True):
+def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=True, enable_live_plots=True, 
+                     save_frequency=50, save_name="ddqn_model"):
     """
     Train a DDQN agent on the SimpleGridWorld environment with optional parallel demonstration and live plots.
     
@@ -324,6 +370,8 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
         render_frequency (int): How often to render the environment
         enable_parallel_demo (bool): Whether to run parallel demonstrations during training
         enable_live_plots (bool): Whether to show live training plots (only in background demo thread)
+        save_frequency (int): How often to save the model (every N episodes, 0 to disable)
+        save_name (str): Base name for saved model files
         
     Returns:
         Tuple of (agent, training_scores, training_losses)
@@ -332,6 +380,9 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     print(f"📊 Max Episodes: {episodes}")
     print(f"🎬 Parallel Demo: {'Enabled' if enable_parallel_demo else 'Disabled'}")
     print(f"📈 Live Plots: {'Enabled in background demo' if enable_live_plots and enable_parallel_demo else 'Disabled'}")
+    print(f"💾 Model Saving: {'Every ' + str(save_frequency) + ' episodes' if save_frequency > 0 else 'Disabled'}")
+    if save_frequency > 0:
+        print(f"📁 Save Name: {save_name}")
     print("="*50)
     
     # Create environment and agent
@@ -379,6 +430,20 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
                 visualizer = None
         else:
             print("📈 Live plots disabled or no training data provided")
+
+    def save():
+        try:
+            # Create saves directory if it doesn't exist
+            save_dir = "saves"
+            os.makedirs(save_dir, exist_ok=True)
+            
+            # Save the final model
+            agent.save_model(f"saves/{save_name}")
+            print(f"💾 Final model saved: {save_name}")
+            
+            
+        except Exception as e:
+            print(f"⚠️ Failed to save final model: {e}")
     
     # Training loop with multiple stopping conditions
     start_time = time.time()
@@ -464,6 +529,10 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
             if losses:
                 print(f"📉 Recent Loss: {np.mean(losses[-20:]):.4f}")
         
+        # Periodic model saving
+        if save_frequency > 0 and episode > 0 and episode % save_frequency == 0:
+            save()
+        
         # Early stopping condition (less aggressive)
         # Stop if agent consistently solves the environment
         if episode > 100 and successful_episodes / (episode + 1) > 0.8:
@@ -484,10 +553,16 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     print(f"⏱️  Total Steps: {total_steps}")
     print(f"🏆 Success Rate: {successful_episodes/(episode+1)*100:.1f}%")
     
+    # Final model save
+    if save_frequency > 0:
+       save()
+    
     # Close the training environment
     env.close()
     
     return agent, scores, losses
+
+    
 
 
 
@@ -505,6 +580,81 @@ def show_device_info():
             print(f"   GPU {i}: {name}")
 
 
+def visualize_loaded_model(model_path):
+    """
+    Load a trained model and run visualization-only demonstration.
+    
+    Args:
+        model_path (str): Path to the trained model file
+    """
+    print(f"🎮 Loading model from: {model_path}")
+
+
+    keras.config.enable_unsafe_deserialization()
+    
+    # Initialize environment
+    env = SimpleGridWorld()
+    
+    # Create agent with same configuration as training
+    agent = SimpleDDQNAgent(
+        state_size=12, 
+        action_size=4, 
+        learning_rate=0.003, 
+        grid_size=env.size
+    )
+    
+    # Load the model
+    try:
+        agent.load_model(model_path)
+        print("✅ Model loaded successfully!")
+    except Exception as e:
+        print(f"❌ Error loading model: {e}")
+        print("Make sure the model file exists and was saved correctly.")
+        return
+    
+    # Create visualizer and run demonstration
+    visualizer = LiveTrainingVisualizer(
+        environment=SimpleGridWorld,
+        num_graphs=4, 
+        grid_size=env.size
+    )
+    
+    print("🎬 Starting visualization of loaded model...")
+    print("📊 The visualizer will show the trained agent in action")
+    print("🎯 Close the window or press Ctrl+C to exit.")
+    
+    try:
+        # Create dummy training data for the visualizer
+        dummy_training_data = {
+            'scores': [10.0],  # Dummy score to show the agent is trained
+            'losses': [0.1],   # Dummy loss
+            'epsilon': [0.01], # Low epsilon indicates trained agent
+            'steps': [10]      # Dummy step count
+        }
+        
+        # Run synchronous demonstration (blocks until window is closed)
+        visualizer.run_sync_demo(
+            agent=agent,
+            training_data=dummy_training_data,
+            current_episode=1
+        )
+        
+        print("✅ Visualization completed!")
+        
+    except KeyboardInterrupt:
+        print("\n⏹️ Visualization stopped by user.")
+    except Exception as e:
+        print(f"❌ Error during visualization: {e}")
+        print("This might be due to pygame or display issues.")
+    finally:
+        try:
+            env.close()
+            visualizer.close()
+        except Exception:
+            pass
+        print("🎬 Visualization session ended.")
+
+
 def main():
     """
     Main function demonstrating the complete DDQN learning process with parallel demonstrations.
@@ -514,6 +664,30 @@ def main():
     2. Visualize continuous agent performance during training
     3. Show final training results and statistics
     """
+    # Parse command-line arguments
+    parser = argparse.ArgumentParser(description='Train a DDQN agent on SimpleGridWorld or visualize a trained model')
+    parser.add_argument('--episodes', type=int, default=600, 
+                       help='Maximum number of episodes to train (default: 600)')
+    parser.add_argument('--save-frequency', type=int, default=50, 
+                       help='Save model every N episodes (0 to disable, default: 50)')
+    parser.add_argument('--save-name', type=str, default='ddqn_model', 
+                       help='Base name for saved model files (default: ddqn_model)')
+    parser.add_argument('--render-frequency', type=int, default=10,
+                       help='Show progress every N episodes (default: 10)')
+    parser.add_argument('--disable-demo', action='store_true',
+                       help='Disable parallel demonstration during training')
+    parser.add_argument('--disable-plots', action='store_true',
+                       help='Disable live plots during training')
+    parser.add_argument('--load-model', type=str, default=None,
+                       help='Load a trained model from the specified path and only visualize (no training)')
+    
+    args = parser.parse_args()
+    
+    # Check if we should load a model and only visualize
+    if args.load_model:
+        visualize_loaded_model(args.load_model)
+        return
+    
     print("🎓 Welcome to Simple DDQN Learning!")
     print("This implementation demonstrates key Deep RL concepts:")
     print("• Deep Q-Networks for value function approximation")
@@ -538,10 +712,12 @@ def main():
         print("\n🚀 Starting training with live visualization...")
         
         agent, scores, losses = train_ddqn_agent(
-            episodes=600,               # Reduced for faster learning
-            render_frequency=10,        # Show progress every 10 episodes
-            enable_parallel_demo=True,  # Enable parallel demo with live plots
-            enable_live_plots=True      # Enable live training visualization
+            episodes=args.episodes,                      # Use command-line argument
+            render_frequency=args.render_frequency,      # Use command-line argument
+            enable_parallel_demo=not args.disable_demo,  # Use command-line argument
+            enable_live_plots=not args.disable_plots,    # Use command-line argument
+            save_frequency=args.save_frequency,           # Use command-line argument
+            save_name=args.save_name                      # Use command-line argument
         )
         
         # Final demonstration using the new synchronous visualizer method
@@ -625,14 +801,28 @@ def main():
         print("• 🎬 Continuous parallel demonstrations showed real-time policy improvements")
         
         print("\n🎯 Try experimenting with:")
-        print("• Increase episodes for longer training")
+        print("• Use --episodes N to train for N episodes")
+        print("• Use --save-frequency N to save model every N episodes")
+        print("• Use --save-name NAME to change model save name")
+        print("• Use --load-model PATH to load and visualize a trained model (no training)")
+        print("• Use --disable-demo to turn off parallel demonstrations")
+        print("• Use --disable-plots to turn off live plots")
         print("• Different learning rates in SimpleDDQNAgent")
-        print("• Different network architectures in SimpleDQNNetwork")
+        print("• Different network architectures in the shared Network class")
         print("• Different exploration strategies (epsilon parameters)")
         print("• Different tau values for soft updates (0.001 to 0.01)")
         print("• Different training frequencies (1 to 10 steps)")
         print("• Different reward structures in SimpleGridWorld")
-        print("• Disable parallel demo by setting enable_parallel_demo=False")
+        
+        print("\n💾 Model Saving & Loading:")
+        if args.save_frequency > 0:
+            print(f"• Models saved every {args.save_frequency} episodes in 'saves/' directory")
+            print(f"• Base save name: '{args.save_name}'")
+            print("• Final model automatically saved at end of training")
+        else:
+            print("• Model saving disabled (use --save-frequency N to enable)")
+        print("• Use --load-model PATH to load and visualize any saved model")
+        print("• Example: python simple_ddqn_learning.py --load-model ddqn_model")
         
     except KeyboardInterrupt:
         print("\n\n⏹️  Training interrupted by user")

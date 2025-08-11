@@ -16,7 +16,6 @@ Classes:
 from .environment import Environment
 from .network import Network
 from .replay import ReplayBuffer, Experience
-from .algorithm import DDQNAlgorithm
 # from .training import TrainingRoutine
 # from .visualization import Visualization
 

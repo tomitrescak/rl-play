@@ -165,8 +165,11 @@ class Network:
             
             # Combine streams
             # Q(s,a) = V(s) + (A(s,a) - mean(A(s,a)))
-            # Use Lambda layer to perform the operation
-            advantage_mean = layers.Lambda(lambda x: tf.reduce_mean(x, axis=1, keepdims=True))(advantage_stream)
+            # Use Lambda layer to perform the operation with explicit output_shape
+            advantage_mean = layers.Lambda(
+                lambda x: tf.reduce_mean(x, axis=1, keepdims=True),
+                output_shape=(1,)
+            )(advantage_stream)
             outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
         else:
             # Standard DQN architecture
@@ -199,7 +202,10 @@ class Network:
             advantage_stream = layers.Dense(256, activation='relu')(x)
             advantage_stream = layers.Dense(self.output_size, name='advantage')(advantage_stream)
             
-            advantage_mean = layers.Lambda(lambda x: tf.reduce_mean(x, axis=1, keepdims=True))(advantage_stream)
+            advantage_mean = layers.Lambda(
+                lambda x: tf.reduce_mean(x, axis=1, keepdims=True),
+                output_shape=(1,)
+            )(advantage_stream)
             outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
         else:
             outputs = layers.Dense(self.output_size, name='q_values')(x)
@@ -233,7 +239,10 @@ class Network:
             advantage_stream = layers.Dense(256, activation='relu')(x)
             advantage_stream = layers.Dense(self.output_size, name='advantage')(advantage_stream)
             
-            advantage_mean = layers.Lambda(lambda x: tf.reduce_mean(x, axis=1, keepdims=True))(advantage_stream)
+            advantage_mean = layers.Lambda(
+                lambda x: tf.reduce_mean(x, axis=1, keepdims=True),
+                output_shape=(1,)
+            )(advantage_stream)
             outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
         else:
             outputs = layers.Dense(self.output_size, name='q_values')(x)
