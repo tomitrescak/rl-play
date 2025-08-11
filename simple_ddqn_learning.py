@@ -118,7 +118,7 @@ class SimpleDDQNAgent:
     happens only every N steps to speed up learning and reduce computational cost.
     """
     
-    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5):
+    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment=None):
         """
         Initialize the DDQN agent.
         
@@ -127,10 +127,12 @@ class SimpleDDQNAgent:
             action_size (int): Number of possible actions
             learning_rate (float): Learning rate for neural networks
             grid_size (int): Size of the grid world (for boundary checking)
+            environment (Environment, optional): Reference to the environment for action validation
         """
         self.state_size = state_size
         self.action_size = action_size
         self.grid_size = grid_size
+        self.environment = environment
         
         # Hyperparameters
         self.epsilon = 1.0          # Exploration rate (start with full exploration)
@@ -203,9 +205,7 @@ class SimpleDDQNAgent:
         """
         Choose an action using epsilon-greedy policy with boundary-aware action selection.
         
-        The agent extracts its position from the state and only considers valid actions
-        that don't lead to boundary violations. This prevents the agent from attempting
-        moves that would result in hitting walls.
+        Uses the environment's valid action methods to ensure boundary compliance.
         
         Args:
             state: Current state observation [agentX, agentY, goalX, goalY, 8 surrounding obs]
@@ -214,26 +214,12 @@ class SimpleDDQNAgent:
         Returns:
             Selected action (boundary-aware)
         """
-        # Extract agent position from state (denormalized)
-        agent_x = int(state[0] * (self.grid_size - 1))  # agentX (denormalized)
-        agent_y = int(state[1] * (self.grid_size - 1))  # agentY (denormalized)
-        
-        # Define valid actions based on current position
-        # Actions: 0=Up, 1=Right, 2=Down, 3=Left
-        valid_actions = []
-        
-        # Check each action for boundary violations
-        if agent_y > 0:  # Can move up
-            valid_actions.append(0)
-        if agent_x < self.grid_size - 1:  # Can move right
-            valid_actions.append(1)
-        if agent_y < self.grid_size - 1:  # Can move down
-            valid_actions.append(2)
-        if agent_x > 0:  # Can move left
-            valid_actions.append(3)
-        
-        # If no valid actions (shouldn't happen), allow all actions as fallback
-        if not valid_actions:
+        # Get valid actions from environment if available
+        if self.environment is not None:
+            agent_pos = self.environment.extract_agent_position_from_state(state)
+            valid_actions = self.environment.get_valid_actions(agent_pos)
+        else:
+            # Fallback: use all actions if environment not available
             valid_actions = list(range(self.action_size))
         
         # Epsilon-greedy action selection from valid actions only
@@ -388,7 +374,13 @@ def train_ddqn_agent(episodes=500, render_frequency=20, enable_parallel_demo=Tru
     # Create environment and agent
     env = SimpleGridWorld()
     state_size = 12  # New state: 2 (agent pos) + 2 (goal pos) + 8 (surrounding obs)
-    agent = SimpleDDQNAgent(state_size=state_size, action_size=4, learning_rate=0.003, grid_size=env.size)
+    agent = SimpleDDQNAgent(
+        state_size=state_size, 
+        action_size=4, 
+        learning_rate=0.003, 
+        grid_size=env.size,
+        environment=env
+    )
     
     # Training tracking
     scores = []
@@ -599,7 +591,8 @@ def visualize_loaded_model(model_path):
         state_size=12, 
         action_size=4, 
         learning_rate=0.003, 
-        grid_size=env.size
+        grid_size=env.size,
+        environment=env
     )
     
     # Load the model

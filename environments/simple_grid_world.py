@@ -256,6 +256,50 @@ class SimpleGridWorld(Environment):
         # 4 actions: Up, Right, Down, Left
         return 4
     
+    def get_valid_actions(self, pos=None):
+        """
+        Get list of valid actions from the current position (or specified position).
+        
+        Args:
+            pos (tuple, optional): Position to check. If None, uses current position.
+            
+        Returns:
+            list: List of valid action indices [0=Up, 1=Right, 2=Down, 3=Left]
+        """
+        if pos is None:
+            pos = self.current_pos
+        
+        x, y = pos
+        valid_actions = []
+        
+        # Check each action for boundary violations
+        if y > 0:  # Can move up
+            valid_actions.append(0)
+        if x < self.size - 1:  # Can move right
+            valid_actions.append(1)
+        if y < self.size - 1:  # Can move down
+            valid_actions.append(2)
+        if x > 0:  # Can move left
+            valid_actions.append(3)
+        
+        return valid_actions
+    
+
+    
+    def extract_agent_position_from_state(self, state):
+        """
+        Extract the agent position from a state vector.
+        
+        Args:
+            state: State observation [agentX, agentY, goalX, goalY, 8 surrounding obs]
+            
+        Returns:
+            tuple: (agent_x, agent_y) denormalized position
+        """
+        agent_x = int(state[0] * (self.size - 1))
+        agent_y = int(state[1] * (self.size - 1))
+        return (agent_x, agent_y)
+    
     def close(self):
         """Close the pygame window."""
         pygame.quit()
