@@ -7,11 +7,11 @@ import random
 from typing import Dict
 
 # Import replay buffer from main framework
+from ddqn.environment import Environment
 from ddqn.replay import ReplayBuffer
 
 # Import shared Network class
 from ddqn.network import Network
-from experiment import config
 
 # NEW: Import shared epsilon controller utilities
 from ddqn.epsilon import AdaptiveEpsilon, ReplayMonitor
@@ -41,7 +41,7 @@ class DDQNAgent:
     happens only every N steps to speed up learning and reduce computational cost.
     """
     
-    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment=None, use_gpu=True, epsilon_decay=0.995, l2_regularization=0.01, batch_size=32):
+    def __init__(self, state_size, action_size, learning_rate=0.001, grid_size=5, environment: Environment | None=None, use_gpu=True, epsilon_decay=0.995, l2_regularization=0.01, batch_size=32):
         """
         Initialize the DDQN agent.
         
@@ -49,7 +49,6 @@ class DDQNAgent:
             state_size (int or dict): Size of the state space (legacy) or dict with shapes
             action_size (int): Number of possible actions
             learning_rate (float): Learning rate for neural networks
-            grid_size (int): Size of the grid world (for boundary checking)
             environment (Environment, optional): Reference to the environment for action validation
             use_gpu (bool): Whether to use GPU if available
         """
@@ -63,8 +62,10 @@ class DDQNAgent:
             input_shape = (state_size,)
             
         self.action_size = action_size
-        self.grid_size = grid_size
         self.environment = environment
+
+        if environment is None:
+            raise ValueError("Environment must be provided for DDQNAgent to validate actions.")
         
         # Hyperparameters
         self.epsilon = 1.0          # Exploration rate (start with full exploration)
@@ -86,18 +87,18 @@ class DDQNAgent:
         self.main_network = Network(
             input_shape=input_shape,
             output_size=action_size,
-            hidden_layers=config["hidden_layers"],
+            hidden_layers=environment.hidden_layers,
             learning_rate=learning_rate,
-            network_type=config['network_type'],
+            network_type=environment.network_type,
             dueling=True,
             use_gpu=use_gpu
         )
         self.target_network = Network(
             input_shape=input_shape,
             output_size=action_size,
-            hidden_layers=config["hidden_layers"],
+            hidden_layers=environment.hidden_layers,
             learning_rate=learning_rate,
-            network_type=config['network_type'],
+            network_type=environment.network_type,
             dueling=True,
             use_gpu=use_gpu
         )
@@ -162,8 +163,7 @@ class DDQNAgent:
         """
         # Get valid actions from environment if available
         if self.environment is not None:
-            agent_pos = self.environment.extract_agent_position_from_state(state)
-            valid_actions = self.environment.get_valid_actions(agent_pos)
+            valid_actions = self.environment.get_valid_actions()
         else:
             # Fallback: use all actions if environment not available
             valid_actions = list(range(self.action_size))

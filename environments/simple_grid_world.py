@@ -4,8 +4,29 @@ import numpy as np
 import pygame
 
 from utils.console_dashboard import episode_message, startup_message
-from experiment import config
 
+
+params = {
+    # Grid world
+    "observation_radius": 2,  # Chebyshev radius N for local observation window
+    "num_obstacles": 20,  # Number of obstacles per episode
+    "grid_size": 8,  # Size of the grid world
+    "boundary_only": False,  # Start and goal can be anywhere in the grid
+    "max_episode_steps": 30,  # Maximum steps per episode
+    
+    # Demo
+    "demo_steps_per_episode": 30,
+    "demo_grid_size": 8,
+    "demo_obstacles": 16,
+
+    # Network configuration
+    "network_type": "dense",  # Network type for the agent
+    "hidden_layers": [128, 64],  # Hidden layers for the agent's neural network
+
+    # General Configuration
+    "target_success_rate": 0.99,  # Target success rate for early stopping
+    "episodes": 1000,  # Maximum number of episodes to run
+}
 
 class SimpleGridWorld(Environment):
     """
@@ -31,28 +52,27 @@ class SimpleGridWorld(Environment):
     
     Actions: 0=Up, 1=Right, 2=Down, 3=Left
     
-    Reward Structure (Potential-Based Shaping + Enhanced Exploration):
-    - Environment rewards:
-      * +5.0 for reaching the goal (episode ends)
+    Reward Structure:
+    - Base rewards:
       * -0.01 per step (time pressure)
-      * -0.5 for invalid move (hitting boundary/obstacle)
-    - Potential-based shaping: r_shaping = γ*Φ(s') - Φ(s)
-      * Φ(s) = -Manhattan_distance(agent_pos, goal_pos)
-      * γ = 0.95 (discount factor)
-      * Preserves optimal policy while accelerating learning
-    - Enhanced exploration system (prevents looping):
-      * First visit: +0.1 exploration bonus
-      * Early revisits (2-3): -0.05 * visit_count penalty
-      * Frequent revisits (4+): -0.1 * (visit_count - 3)^1.5 penalty
-      * Unexplored neighbor bonus: +0.02 per unexplored adjacent cell
-    - Total reward: r = r_env + r_shaping + r_exploration + r_neighbor_bonus
+      * +10.0 for reaching the goal (episode ends)
+      * -5.0 for hitting boundary or obstacle
+    - Distance-based shaping: normalized to [-0.5, +0.5] range
+      * Based on change in Manhattan distance to goal
+      * Uses initial spawn distance as reference for normalization
+      * +0.5 when reaching goal, -0.5 when moving to maximum distance
+    - Visit-based exploration system:
+      * First visit: +20% bonus when moving toward goal, -80% penalty reduction when moving away
+      * Second visit: -20% penalty when moving toward goal, -35% penalty when moving away  
+      * Third+ visits: -10% * visit_count penalty toward goal, -15% * visit_count penalty away
+    - Obstacle hits count as visits for penalty tracking
     
     Options:
     - boundary_only (bool): If True, start and goal are restricted to boundary cells only.
     - observation_radius (int): Chebyshev radius N for local observation window.
     """
-    
-    def __init__(self, name="", size=config['grid_size'], num_obstacles=config['num_obstacles'], observation_radius=config['observation_radius'], boundary_only=config['boundary_only']):
+
+    def __init__(self, name="", is_demo=False, size=params['grid_size'], num_obstacles=params['num_obstacles'], observation_radius=params['observation_radius'], boundary_only=params['boundary_only']):
         """Initialize the grid world environment.
         
         Args:
@@ -70,6 +90,12 @@ class SimpleGridWorld(Environment):
         self.name = name
         self.observation_radius = observation_radius
         self.boundary_only = boundary_only
+        self.max_steps = params.get("max_episode_steps", 30)  # Default max steps per episode
+
+        if is_demo:
+            self.max_steps = params.get("demo_steps_per_episode", 30)
+            self.size = params.get("demo_grid_size", 8)
+            self.num_obstacles = params.get("demo_obstacles", 16)
         
         # Generate a valid world (start, goal, obstacles) with a guaranteed path
         self._initialize_valid_world()
@@ -82,9 +108,14 @@ class SimpleGridWorld(Environment):
         self.visit_count = {}  # Dictionary to track visit counts for each position
         self.visit_count[self.start_pos] = 1  # Start position is visited once
         
+        # Distance-based shaping parameters
+        self.initial_distance = self.manhattan_distance(self.start_pos, self.goal_pos)
+        self.max_distance = self.initial_distance
+        
         # Pygame setup for visualization
         pygame.init()
         self.cell_size = 80
+        
         self.window_size = self.size * self.cell_size
         self.screen = pygame.display.set_mode((self.window_size, self.window_size))
         pygame.display.set_caption("DDQN GridWorld")
@@ -104,7 +135,22 @@ class SimpleGridWorld(Environment):
         startup_message(f"{self.name}📍 Start: {self.start_pos}, Goal: {self.goal_pos}")
         startup_message(f"{self.name}🚧 Obstacles: {self.obstacles}")
         startup_message(f"{self.name}🎮 Pygame window opened for visualization")
+
+    @property
+    def hidden_layers(self) -> list[int]:
+        """Get the hidden layers configuration for the agent."""
+        return params.get("hidden_layers", [128, 64])
     
+    @property
+    def network_type(self) -> str:
+        """Get the type of neural network used by the agent."""
+        return params.get("network_type", "dense")
+    
+    @property
+    def target_success_rate(self) -> float:
+        """Get the target success rate for early stopping."""
+        return params.get("target_success_rate", 0.99)
+
     def _randomize_start_and_goal(self):
         """Pick random, distinct start and goal positions. Optionally restrict to boundary cells only."""
         import random
@@ -227,6 +273,10 @@ class SimpleGridWorld(Environment):
         self.visit_count = {}
         self.visit_count[self.start_pos] = 1  # Start position is visited once
         
+        # Update distance-based shaping parameters for new episode
+        self.initial_distance = self.manhattan_distance(self.start_pos, self.goal_pos)
+        self.max_distance = self.initial_distance
+        
         # startup_message(f"{self.name}🔄 Episode reset. Start: {self.start_pos}, Goal: {self.goal_pos}, Obstacles: {len(self.obstacles)}")
         return self._get_state()
     
@@ -295,8 +345,9 @@ class SimpleGridWorld(Environment):
         # Store previous action for state representation
         self.prev_action = action
         
-        # Store previous position for potential-based shaping
+        # Store previous position and distance for shaped rewards
         prev_pos = self.current_pos
+        prev_distance = self.manhattan_distance(prev_pos, self.goal_pos)
         
         # Define action effects (row_delta, col_delta)
         actions = {0: (-1, 0), 1: (0, 1), 2: (1, 0), 3: (0, -1)}
@@ -308,88 +359,88 @@ class SimpleGridWorld(Environment):
         new_col = current_col + dc
         new_pos = (new_row, new_col)
         
-        # Potential function: Φ(s) = -Manhattan distance to goal
-        phi_prev = -self.manhattan_distance(prev_pos, self.goal_pos)
+        # Base step penalty
+        reward = 0
         
         # Check for invalid moves (boundaries or obstacles)
         if (new_row < 0 or new_row >= self.size or new_col < 0 or new_col >= self.size or 
             new_pos in self.obstacles):
-            # Invalid move: stay in current position
-            r_env = -0.5  # Penalty for invalid move
-            r_shaping = 0  # No shaping since we didn't move
+            # Invalid move: obstacle/boundary penalty and stay in current position
+            reward += -5.0  # Obstacle/boundary penalty
             
-            # Still apply exploration penalty for staying in same place
-            current_visit_count = self.visit_count.get(self.current_pos, 0)
-            if current_visit_count <= 3:
-                r_int = -0.02 * current_visit_count  # Small penalty for repeated invalid moves
-            else:
-                r_int = -0.05 * (current_visit_count - 3) ** 1.2  # Growing penalty
-            
-            reward = r_env + r_shaping + r_int
-            
+            # Count visit to obstacle/boundary position for penalty tracking
             if new_pos in self.obstacles:
-                episode_message(f"{self.name}💥 Hit obstacle!")
+                if new_pos not in self.visit_count:
+                    self.visit_count[new_pos] = 0
+                self.visit_count[new_pos] += 1
+                episode_message(f"{self.name}💥 Hit obstacle at {new_pos}! (Visit #{self.visit_count[new_pos]})")
+            else:
+                episode_message(f"{self.name}� Hit boundary!")
+            
+            # Visit penalty for current position (since we didn't move)
+            current_visit_count = self.visit_count.get(self.current_pos, 0)
+            self.visit_count[self.current_pos] = current_visit_count + 1
+            
+            # Apply visit-based penalty (no distance change since we didn't move)
+            if current_visit_count == 0:  # First time (shouldn't happen but safety)
+                visit_bonus = 0
+            elif current_visit_count == 1:  # Second time
+                visit_bonus = -0.1  # Light penalty
+            else:  # Third+ time
+                visit_bonus = -0.15 * current_visit_count  # Escalating penalty
+            
+            reward += visit_bonus
             
         else:
             # Valid move: update position
             self.current_pos = new_pos
+            new_distance = self.manhattan_distance(new_pos, self.goal_pos)
+            
+            # Check if reached goal
+            if new_pos == self.goal_pos:
+                reward += 10.0  # Goal reward
+                self.done = True
+                info["success"] = True
+                self.count += 1
+                episode_message(f"{self.name}🎉 Goal reached! Episode #{self.count}")
+            
+            # Distance-based shaped reward
+            moving_toward_goal = new_distance - prev_distance < 0  # Positive when getting closer
+
+            max_distance = self.max_distance * 1.5 # we allow for some distance increase
+            
+            # Normalize distance change to [-0.25, +0.5] range
+            if moving_toward_goal:  # Getting closer to goal
+                shaped_reward = 0.5 * (1 - new_distance / max_distance)
+            else:  # Getting farther or staying same distance
+                shaped_reward = -0.25 * (new_distance / max_distance)
             
             # Update visit count for the new position
             if new_pos not in self.visit_count:
                 self.visit_count[new_pos] = 0
             self.visit_count[new_pos] += 1
-            
-            # Calculate potential for new state
-            phi_new = -self.manhattan_distance(new_pos, self.goal_pos)
-            
-            # Environment reward
-            if new_pos == self.goal_pos:
-                r_env = 5.0  # Reward for reaching goal
-                self.done = True
-                info["success"] = True
-                self.count += 1
-                episode_message(f"{self.name}🎉 Goal reached!: {self.count}")
-            else:
-                r_env = -0.01  # Small time pressure penalty per step
-            
-            # Potential-based shaping: r_shaping = γ*Φ(s') - Φ(s)
-            # Using γ = 0.95 (same as agent's discount factor)
-            r_shaping = 0.95 * phi_new - phi_prev
-            
-            # Enhanced exploration reward system to prevent looping
             visit_count = self.visit_count[new_pos]
             
-            if visit_count == 1:
-                # First visit: large exploration bonus
-                r_exploration = 0.1
-            elif visit_count <= 3:
-                # Early revisits: small penalty
-                r_exploration = -0.05 * visit_count
-            else:
-                # Frequent revisits: strong penalty (exponential)
-                r_exploration = -0.1 * (visit_count - 3) ** 1.5
+            if visit_count == 1:  # First time visiting
+                if moving_toward_goal:
+                    visit_bonus = 0.2 * shaped_reward  # 20% bonus of shaped reward
+                else:
+                    visit_bonus = 0.8 * shaped_reward  # Reduce 80% of penalty
+            elif visit_count == 2:  # Second time visiting
+                if moving_toward_goal:
+                    visit_bonus = -0.2 * abs(shaped_reward)  # 20% penalty
+                else:
+                    visit_bonus = -0.35 * abs(shaped_reward)  # 35% penalty
+            else:  # Third+ time visiting
+                if moving_toward_goal:
+                    visit_bonus = -0.1 * visit_count * abs(shaped_reward)  # 10% * visits penalty
+                else:
+                    visit_bonus = -0.15 * visit_count * abs(shaped_reward)  # 15% * visits penalty
             
-            # Count unexplored neighbors to encourage exploration
-            unexplored_neighbors = 0
-            for dr, dc in [(-1, 0), (0, 1), (1, 0), (0, -1)]:
-                neighbor_pos = (new_pos[0] + dr, new_pos[1] + dc)
-                if (0 <= neighbor_pos[0] < self.size and 0 <= neighbor_pos[1] < self.size and
-                    neighbor_pos not in self.obstacles and 
-                    self.visit_count.get(neighbor_pos, 0) == 0):
-                    unexplored_neighbors += 1
-            
-            # Bonus for moving near unexplored areas
-            r_neighbor_bonus = 0.02 * unexplored_neighbors
-            
-            # Total exploration reward
-            r_int = r_exploration + r_neighbor_bonus
-            
-            # Total reward
-            reward = r_env + r_shaping + r_int
+            reward += shaped_reward + visit_bonus
             
             # Optional debug info (uncomment to see reward breakdown)
-            # if visit_count <= 3 or visit_count % 5 == 0:  # Show for early visits or every 5th visit
-            #     episode_message(f"{self.name}🏆 Reward breakdown: env={r_env:.3f}, shaping={r_shaping:.3f}, explore={r_exploration:.3f}, neighbor={r_neighbor_bonus:.3f}, total={reward:.3f}")
+            # episode_message(f"{self.name}🏆 R: step={-0.01:.3f}, shaped={shaped_reward:.3f}, visit={visit_bonus:.3f}, total={reward:.3f} | Dist: {prev_distance}→{new_distance}, Visit: {visit_count}")
         
         return self._get_state(), reward, self.done, info
     
@@ -474,7 +525,7 @@ class SimpleGridWorld(Environment):
         # 4 actions: Up, Right, Down, Left
         return 4
     
-    def get_valid_actions(self, pos=None):
+    def get_valid_actions(self):
         """
         Get list of valid actions from the current position (or specified position).
         
@@ -484,11 +535,6 @@ class SimpleGridWorld(Environment):
         Returns:
             list: List of valid action indices [0=Up, 1=Right, 2=Down, 3=Left]
         """
-
-        names = ["Up", "Right", "Down", "Left"]
-
-        if pos is None:
-            pos = self.current_pos
         
         # Positions are stored and expected as (row, col)
         row, col = pos
@@ -509,19 +555,6 @@ class SimpleGridWorld(Environment):
         
         return valid_actions
     
-
-    
-    def extract_agent_position_from_state(self, state):
-        """
-        Extract the agent position from a state observation.
-        
-        Args:
-            state: State observation dict with 'grid' and 'vector' keys
-            
-        Returns:
-            tuple: (row, col) denormalized position
-        """
-        return self.current_pos
     
     def close(self):
         """Close the pygame window."""
@@ -646,3 +679,9 @@ class SimpleGridWorld(Environment):
             a_text = fonts['medium'].render('A', True, colors['white'])
             text_rect = a_text.get_rect(center=agent_rect.center)
             screen.blit(a_text, text_rect)
+
+    @property
+    def actions_names(self):
+        # Run episode
+        return ['Up', 'Right', 'Down', 'Left']
+        

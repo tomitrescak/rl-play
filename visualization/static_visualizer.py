@@ -3,7 +3,6 @@ import keras
 from environments.simple_grid_world import SimpleGridWorld
 from ddqn import DDQNAgent
 from visualization.live_visualizer import LiveTrainingVisualizer
-from experiment import config
 
 def visualize_loaded_model(model_path):
     """
@@ -14,17 +13,10 @@ def visualize_loaded_model(model_path):
     """
     print(f"🎮 Loading model from: {model_path}")
 
-
-
     keras.config.enable_unsafe_deserialization()
     
     # Initialize environment
-    env = SimpleGridWorld(
-        size=config["demo_grid_size"], 
-        num_obstacles=config["demo_obstacles"], 
-        observation_radius=config["observation_radius"], 
-        boundary_only=config["boundary_only"]
-    )
+    env = SimpleGridWorld(is_demo=True)
 
     # Create agent with same configuration as training
     agent = DDQNAgent(

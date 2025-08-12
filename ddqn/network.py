@@ -149,8 +149,19 @@ class Network:
             
             # Grid input through CNN
             grid_input = keras.Input(shape=grid_shape, name="grid")
-            x = layers.Conv2D(16, 3, padding="valid", activation="relu")(grid_input)
-            x = layers.Conv2D(32, 3, padding="valid", activation="relu")(x)
+            
+            # Adaptive CNN based on grid size
+            if grid_shape[0] >= 5 and grid_shape[1] >= 5:
+                # Larger grids: use multiple conv layers
+                x = layers.Conv2D(16, 3, padding="valid", activation="relu")(grid_input)
+                x = layers.Conv2D(32, 3, padding="valid", activation="relu")(x)
+            elif grid_shape[0] >= 3 and grid_shape[1] >= 3:
+                # Medium grids: use single conv layer with smaller kernel or padding
+                x = layers.Conv2D(32, 2, padding="valid", activation="relu")(grid_input)
+            else:
+                # Very small grids: skip conv, just flatten
+                x = grid_input
+            
             x = layers.Flatten()(x)
             
             # Vector input through dense layer

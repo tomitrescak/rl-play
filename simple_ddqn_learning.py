@@ -20,14 +20,35 @@ import threading
 import os
 import traceback
 import copy
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Callable, Dict, Any, List, Optional, Tuple
 
 # Import DDQN components
 from ddqn import DDQNAgent, Network
-from experiment import config
 
 # Import SimpleGridWorld environment
+from ddqn.environment import Environment
 from environments.simple_grid_world import SimpleGridWorld
+from environments.gym_environment import GymEnvironment
+
+def create_environment(env_name: str = "simple_grid_world"):
+    """
+    Create an environment by name.
+    
+    Args:
+        env_name (str): Name of the environment to create.
+                       If "simple_grid_world", creates the custom grid world.
+                       Otherwise, creates a gymnasium environment with that name.
+    
+    Returns:
+        Environment: The created environment instance
+    """
+    if env_name == "simple_grid_world":
+        return SimpleGridWorld
+    else:
+        # Return a factory function for gymnasium environments
+        def gym_env_factory(is_demo: bool = False, render_mode=None) -> Environment:
+            return GymEnvironment(env_name, is_demo=is_demo, render_mode=render_mode)
+        return gym_env_factory
 
 # Import live visualizer
 from visualization.live_visualizer import LiveTrainingVisualizer
@@ -84,9 +105,9 @@ GPU_ENABLED = configure_simple_gpu()
 
 
 def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True, enable_live_plots=True, 
-                     save_frequency=50, save_name="ddqn_model") -> Tuple[DDQNAgent, List[float], List[float], Optional[LiveTrainingVisualizer]]:
+                     save_frequency=50, save_name="ddqn_model", env_factory:Callable[[], Environment]|None=None) -> Tuple[DDQNAgent, List[float], List[float], Optional[LiveTrainingVisualizer]]:
     """
-    Train a DDQN agent on the SimpleGridWorld environment with optional parallel demonstration and live plots.
+    Train a DDQN agent on the specified environment with optional parallel demonstration and live plots.
     
     Args:
         episodes (int): Maximum number of episodes to train for
@@ -95,6 +116,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         enable_live_plots (bool): Whether to show live training plots (only in background demo thread)
         save_frequency (int): How often to save the model (every N episodes, 0 to disable)
         save_name (str): Base name for saved model files
+        env_factory (callable): Factory function to create environment instances
         
     Returns:
         Tuple of (agent, training_scores, training_losses)
@@ -107,11 +129,14 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     if save_frequency > 0:
         startup_message(f"📁 Save Name: {save_name}")
     startup_message("="*30)
-    
+
     # Create environment and agent
-    target_success_rate = config['target_success_rate']  # Target success rate for early stopping
-    env = SimpleGridWorld()
-    state_shape = env.observation_space_shape  # New hybrid format: dict with 'grid' and 'vector' shapes
+    
+    train_env: Environment = env_factory(is_demo=False)
+    human_env = env_factory(is_demo=True, render_mode="human")  # For rendering in parallel demo
+
+    target_success_rate = train_env.target_success_rate  # Target success rate for early stopping
+    state_shape = train_env.observation_space_shape  # New hybrid format: dict with 'grid' and 'vector' shapes
     
     # Calculate epsilon decay to reach 0.05 after 80% of episodes
     episodes_to_decay = int(episodes * 0.8)
@@ -119,10 +144,9 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     
     agent = DDQNAgent(
         state_size=state_shape, 
-        action_size=4, 
+        action_size=train_env.action_space_size,  # Use dynamic action space size
         learning_rate=0.003, 
-        grid_size=env.size,
-        environment=env,
+        environment=train_env,
         use_gpu=GPU_ENABLED,
         epsilon_decay=epsilon_decay,
         batch_size=32
@@ -157,10 +181,10 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
                 
                 visualizer = LiveTrainingVisualizer(
                     num_graphs=4, 
-                    grid_size=env.size,
+                    grid_size=getattr(train_env, 'size', 10),
                 )
                 visualizer.start_async_demo_thread(
-                    lambda: SimpleGridWorld(name="[Demo] "), agent_ref, training_status, training_data_ref
+                    lambda: env_factory(is_demo=False), agent_ref, training_status, training_data_ref
                 )
                 startup_message("🎬 Live visualization with async demonstration started!")
             except Exception as e:
@@ -187,10 +211,13 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     start_time = time.time()
     for episode in range(1, episodes + 1):
         episode_start = time.time()
-        state = env.reset()
         total_reward = 0
         episode_steps = 0
         episode_losses = []
+
+        render_this_episode = (episode % render_frequency == 0)
+        env = human_env if render_this_episode else train_env
+        state = env.reset()
         
         # Track action counts for entropy per-episode
         action_counts: Dict[int, int] = {0: 0, 1: 0, 2: 0, 3: 0}
@@ -225,11 +252,14 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
             # Check if episode is done
             found_target = info.get("success", False)
 
+            if render_this_episode:
+                train_env.render()
+
             if done:
                 break
             
             # Prevent infinite episodes - in a 5x5 grid, max should be ~15 steps
-            if episode_steps > config['max_episode_steps']:
+            if episode_steps > train_env.max_steps:
                 episode_message(f"⚠️  Episode {episode} exceeded max steps, ending early.")
                 break
         
@@ -358,15 +388,19 @@ def main():
                        help='Base name for saved model files (default: ddqn_model)')
     parser.add_argument('--render-frequency', type=int, default=10,
                        help='Show progress every N episodes (default: 10)')
-    parser.add_argument('--disable-demo', action='store_true', default=False,
+    parser.add_argument('--disable-demo', action='store_true', default=True,
                        help='Disable parallel demonstration during training')
-    parser.add_argument('--disable-plots', action='store_true', default=False,
+    parser.add_argument('--disable-plots', action='store_true', default=True,
                        help='Disable live plots during training')
     parser.add_argument('--load-model', type=str, default=None,
                        help='Load a trained model from the specified path and only visualize (no training)')
     parser.add_argument('--no-dashboard', action='store_true',
                        help='Disable console dashboard (use regular console output)')
-    
+    parser.add_argument('--debug-port', type=int, default=0,
+                       help='Port for the debugger to listen on (default: 5688)')
+    parser.add_argument('--env', type=str, default='simple_grid_world',
+                       help='Environment name (simple_grid_world for custom grid, or any gymnasium environment name)')
+
     args = parser.parse_args()
     
     # If we only want to visualize a saved model
@@ -401,7 +435,11 @@ def main():
             startup_message("  • Expected time: 2-5 minutes")
             startup_message("  • 📈 LIVE PLOTS: Real-time training visualization!")
             startup_message("  • 📊 See environment, episode info, and training metrics live!")
+            startup_message(f"🎮 Environment: {args.env}")
             startup_message("🚀 Starting training with live visualization...")
+            
+            # Create environment factory
+            env_factory = create_environment(args.env)
             
             agent, scores, losses, visualizer = train_ddqn_agent(
                 episodes=args.episodes,
@@ -410,6 +448,7 @@ def main():
                 enable_live_plots=not args.disable_plots,
                 save_frequency=args.save_frequency,
                 save_name=args.save_name,
+                env_factory=env_factory,
             )
             result['agent'] = agent
             result['scores'] = scores
@@ -429,6 +468,14 @@ def main():
             traceback.print_exc()
             # Re-raise to ensure the dashboard exits and we handle later if needed
             raise
+
+    if args.debug_port > 0:
+        # Start the worker in a separate thread for debugging
+        import debugpy
+        print("Waiting for debugger attach...")
+        debugpy.listen(("localhost", args.debug_port))  # Change port if needed
+        debugpy.wait_for_client() 
+        print("Debugger attached!")
 
     # Run dashboard + worker; dashboard closes automatically when worker finishes
     run_dashboard_with_worker(worker)

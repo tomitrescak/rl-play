@@ -17,7 +17,6 @@ import threading
 import time
 
 from ddqn.environment import Environment
-from experiment import config
 
 class LiveTrainingVisualizer:
     """
@@ -174,8 +173,8 @@ class LiveTrainingVisualizer:
             self.window_width = max(self.window_width, max_x + self.spacing)
             self.window_height = max(self.window_height, max_y + self.spacing)
             print(f"🔧 Window size adjusted to: {self.window_width}x{self.window_height}")
-    
-    def _draw_info_panel(self, episode_info: Dict[str, Any], env_state: Dict[str, Any]):
+
+    def _draw_info_panel(self, episode_info: Dict[str, Any]):
         """Draw the episode information panel."""
         # Background
         pygame.draw.rect(self.screen, self.colors['white'], self.info_panel_rect)
@@ -280,8 +279,7 @@ class LiveTrainingVisualizer:
         
         return surface
     
-    def render(self, episode_info: Dict[str, Any], training_data: Dict[str, Any], 
-               env_state: Optional[Dict[str, Any]] = None) -> bool:
+    def render(self, episode_info: Dict[str, Any], training_data: Dict[str, Any]) -> bool:
         """
         Render the visualization window with fixed sizing protection.
         
@@ -324,7 +322,7 @@ class LiveTrainingVisualizer:
                 self.grid_render_function(self.screen, self.grid_rect, self.colors, self.fonts)
                 
                 # Draw info panel
-                self._draw_info_panel(episode_info, env_state)
+                self._draw_info_panel(episode_info)
                 
                 # Draw training plots
                 if training_data:
@@ -382,7 +380,7 @@ class LiveTrainingVisualizer:
         
         self.demo_thread = threading.Thread(
             target=self.run_async_demo,
-            args=(env, agent_ref, training_status, training_data_ref, config['max_episode_steps']),
+            args=(env, agent_ref, training_status, training_data_ref),
             daemon=True
         )
         self.demo_thread.start()
@@ -394,7 +392,7 @@ class LiveTrainingVisualizer:
         with self._render_lock:
             self._running = False
     
-    def run_async_demo(self, env_init: Environment, agent_ref, training_status, training_data_ref=None, max_steps=20):
+    def run_async_demo(self, env_init: Environment, agent_ref, training_status, training_data_ref=None):
         """
         Continuously demonstrate the agent's current policy in a separate thread during training.
         
@@ -433,8 +431,7 @@ class LiveTrainingVisualizer:
                     # Run the demonstration episode
                     success = self._run_demo_episode(
                         demo_env, current_agent, current_episode, 
-                        training_data_ref, training_status, demo_count,
-                        max_steps=max_steps
+                        training_data_ref, training_status, demo_count
                     )
                     
                     # Brief check if training is still running before starting next demo
@@ -515,7 +512,7 @@ class LiveTrainingVisualizer:
                 self.close()
         return True
     
-    def _run_demo_episode(self, demo_env, agent, episode_num, training_data_ref, training_status, demo_count, is_sync=False, max_steps=20):
+    def _run_demo_episode(self, demo_env: Environment, agent, episode_num, training_data_ref, training_status, demo_count, is_sync=False, max_steps=20):
         """
         Common method to run a single demonstration episode.
         
@@ -565,27 +562,16 @@ class LiveTrainingVisualizer:
             else:
                 current_training_data = training_data_ref
         
-        # Environment state for visualization
-        env_state = {
-            'current_pos': demo_env.current_pos,
-            'goal_pos': demo_env.goal_pos,
-            'obstacles': demo_env.obstacles,
-            'visit_count': demo_env.visit_count,
-            'size': demo_env.size
-        }
-        
         # Initial render
-        if not self.render(episode_info, current_training_data, env_state):
-            if is_sync:
-                return False
-            training_status['running'] = False
-            return False
+        # if not self.render(episode_info, current_training_data):
+        #     if is_sync:
+        #         return False
+        #     training_status['running'] = False
+        #     return False
         
-        time.sleep(0.5)  # Brief pause to see initial state
+        # time.sleep(0.5)  # Brief pause to see initial state
         
-        # Run episode
-        actions_names = ['Up', 'Right', 'Down', 'Left']
-        while demo_steps < max_steps:
+        while demo_steps < demo_env.max_steps:
             # Agent acts greedily (no exploration)
             action = agent.act(state, training=False)
             
@@ -600,26 +586,17 @@ class LiveTrainingVisualizer:
             elif done:
                 result_text = f"Step {demo_steps}: Episode ended ({reward:.1f})"
             else:
-                result_text = f"Step {demo_steps}: {actions_names[action]}"
+                result_text = f"Step {demo_steps}: {demo_env.actions_names[action]}"
             
             episode_info.update({
                 'step': demo_steps,
                 'total_reward': total_reward,
-                'last_action': actions_names[action],
+                'last_action': demo_env.actions_names[action],
                 'result': result_text
             })
             
-            # Update environment state with current demo environment state
-            env_state.update({
-                'current_pos': demo_env.current_pos,
-                'goal_pos': demo_env.goal_pos,
-                'obstacles': demo_env.obstacles,
-                'visit_count': demo_env.visit_count,
-                'size': demo_env.size
-            })
-            
             # Render with visualizer
-            if not self.render(episode_info, current_training_data, env_state):
+            if not self.render(episode_info, current_training_data):
                 if is_sync:
                     return False
                 training_status['running'] = False
@@ -637,7 +614,7 @@ class LiveTrainingVisualizer:
         
         # Final render - show result for a bit
         for _ in range(15):  # Show result for ~0.5 seconds
-            if not self.render(episode_info, current_training_data, env_state):
+            if not self.render(episode_info, current_training_data):
                 if is_sync:
                     return False
                 training_status['running'] = False

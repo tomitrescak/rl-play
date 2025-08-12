@@ -6,15 +6,24 @@ import numpy as np
 import gymnasium as gym
 from typing import Tuple, Dict, Any, Optional
 from ddqn.environment import Environment
+import pygame
 
+params = {
+    # Network configuration
+    "network_type": "dense",  # Network type for the agent
+    "hidden_layers": [128, 64],  # Hidden layers for the agent's neural network
+
+    # General Configuration
+    "target_success_rate": 0.99,  # Target success rate for early stopping
+}
 
 class GymEnvironment(Environment):
     """
     Wrapper for OpenAI Gym/Gymnasium environments.
     Provides a unified interface for DDQN training.
     """
-    
-    def __init__(self, env_name: str, render_mode: Optional[str] = None, **kwargs):
+
+    def __init__(self, env_name: str, render_mode: Optional[str] = "human", is_demo: bool = False, **kwargs):
         """
         Initialize Gym environment wrapper.
         
@@ -47,22 +56,42 @@ class GymEnvironment(Environment):
         # Store environment info
         self._observation_space_shape = self._get_observation_shape()
         self._action_space_size = self._get_action_size()
+        self.valid_actions = list(range(self._action_space_size))
         
         print(f"Created environment: {env_name}")
         print(f"Observation space: {self._observation_space_shape}")
         print(f"Action space: {self._action_space_size}")
+
+    @property
+    def hidden_layers(self):
+        """Get the hidden layers configuration for the agent."""
+        return params.get("hidden_layers", [128, 64])
+    
+    @property
+    def network_type(self):
+        """Get the type of neural network used by the agent."""
+        return params.get("network_type", "dense")
+    
+    @property
+    def target_success_rate(self):
+        """Get the target success rate for early stopping."""
+        return params.get("target_success_rate", 0.99)
     
     def _get_observation_shape(self) -> Tuple[int, ...]:
         """Get observation space shape."""
         obs_space = self.env.observation_space
         
         if hasattr(obs_space, 'shape'):
-            return obs_space.shape
+            return obs_space.shape[0]
         elif hasattr(obs_space, 'n'):
             # Discrete observation space
             return (obs_space.n,)
         else:
             raise ValueError(f"Unsupported observation space: {type(obs_space)}")
+        
+    def get_valid_actions(self):
+        """Get all valid actions for this environment."""
+        return self.valid_actions
     
     def _get_action_size(self) -> int:
         """Get action space size."""
@@ -130,6 +159,11 @@ class GymEnvironment(Environment):
             print(f"Rendering failed: {e}")
             return None
     
+    def render_grid(self, screen, rect, colors, fonts):
+        pass
+        
+        
+
     @property
     def observation_space_shape(self) -> Tuple[int, ...]:
         """Get the shape of the observation space."""
