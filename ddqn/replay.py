@@ -101,10 +101,25 @@ class ReplayBuffer:
         """Sample uniformly from the buffer."""
         experiences = random.sample(self.buffer, batch_size)
         
-        states = np.array([e.state for e in experiences])
+        # Check if we have new dict format or legacy array format
+        first_state = experiences[0].state
+        if isinstance(first_state, dict):
+            # New format: dict with 'grid' and 'vector'
+            states = {
+                'grid': np.array([e.state['grid'] for e in experiences]),
+                'vector': np.array([e.state['vector'] for e in experiences])
+            }
+            next_states = {
+                'grid': np.array([e.next_state['grid'] for e in experiences]),
+                'vector': np.array([e.next_state['vector'] for e in experiences])
+            }
+        else:
+            # Legacy format: numpy arrays
+            states = np.array([e.state for e in experiences])
+            next_states = np.array([e.next_state for e in experiences])
+        
         actions = np.array([e.action for e in experiences])
         rewards = np.array([e.reward for e in experiences], dtype=np.float32)
-        next_states = np.array([e.next_state for e in experiences])
         dones = np.array([e.done for e in experiences], dtype=bool)
         
         return states, actions, rewards, next_states, dones, None, None
@@ -131,10 +146,25 @@ class ReplayBuffer:
         # Update beta
         self.beta = min(1.0, self.beta + self.beta_increment)
         
-        states = np.array([e.state for e in experiences])
+        # Check if we have new dict format or legacy array format
+        first_state = experiences[0].state
+        if isinstance(first_state, dict):
+            # New format: dict with 'grid' and 'vector'
+            states = {
+                'grid': np.array([e.state['grid'] for e in experiences]),
+                'vector': np.array([e.state['vector'] for e in experiences])
+            }
+            next_states = {
+                'grid': np.array([e.next_state['grid'] for e in experiences]),
+                'vector': np.array([e.next_state['vector'] for e in experiences])
+            }
+        else:
+            # Legacy format: numpy arrays
+            states = np.array([e.state for e in experiences])
+            next_states = np.array([e.next_state for e in experiences])
+        
         actions = np.array([e.action for e in experiences])
         rewards = np.array([e.reward for e in experiences], dtype=np.float32)
-        next_states = np.array([e.next_state for e in experiences])
         dones = np.array([e.done for e in experiences], dtype=bool)
         
         return states, actions, rewards, next_states, dones, weights, indices

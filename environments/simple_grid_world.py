@@ -16,29 +16,36 @@ class SimpleGridWorld(Environment):
     Obstacles are randomly positioned at the start of each episode and never
     overlap with the start or goal positions.
     
-    State Representation (Position + Local Observations + Visit History):
-    1. Agent position: [agentX, agentY] (2 elements, normalized 0..1)
-    2. Goal relative direction flags: [isTop, isRight, isBottom, isLeft] (4 elements, binary)
-       - isTop=1 if goal_row < agent_row else 0
-       - isRight=1 if goal_col > agent_col else 0
-       - isBottom=1 if goal_row > agent_row else 0
-       - isLeft=1 if goal_col < agent_row else 0
-    3. Surrounding observations within Chebyshev radius N (window size (2N+1)x(2N+1) excluding center): ((2N+1)^2 - 1) elements
-       - -1.0 if there is an obstacle or boundary
-       - N_visits (0, 1, 2, ...) representing visit count for that position
-    Total state size: 6 + ((2N+1)^2 - 1)
+    Coordinate System: All positions use (row, col) format consistently:
+    - Positions are stored as (row, col) tuples
+    - Actions: 0=Up (row-1), 1=Right (col+1), 2=Down (row+1), 3=Left (col-1)
+    
+    State Representation (Hybrid Grid + Vector Format):
+    - Grid: (2N+1, 2N+1, 2) matrix where N = observation_radius
+      * Channel 0: obstacles/boundaries (-1) and visit counts (0+)
+      * Channel 1: goal indicator (1 if goal is at this position, 0 otherwise)
+    - Vector: [dx_to_goal, dy_to_goal, distance_to_goal, prev_action_onehot] (8 elements)
+      * dx_to_goal, dy_to_goal: normalized direction to goal [-1,1] (col_diff, row_diff)
+      * distance_to_goal: normalized Manhattan distance [0,1]
+      * prev_action_onehot: 5-element one-hot vector for previous action (up,right,down,left,none)
     
     Actions: 0=Up, 1=Right, 2=Down, 3=Left
     
-    Reward Structure:
-    - +10.0 for reaching the goal
-    - -5.0 for hitting an obstacle  
-    - -1.0 for hitting boundary
-    - -0.01 for each step (to encourage efficiency)
-    - -0.1 * visit_count for revisiting previously visited positions
-    - +0.0 to +0.4 based on proximity to goal (closer = higher reward)
-      * Calculated as: (max_distance - current_distance) / max_distance * 0.4
-      * At goal position: +0.4, at furthest corner: +0.0
+    Reward Structure (Potential-Based Shaping + Enhanced Exploration):
+    - Environment rewards:
+      * +5.0 for reaching the goal (episode ends)
+      * -0.01 per step (time pressure)
+      * -0.5 for invalid move (hitting boundary/obstacle)
+    - Potential-based shaping: r_shaping = γ*Φ(s') - Φ(s)
+      * Φ(s) = -Manhattan_distance(agent_pos, goal_pos)
+      * γ = 0.95 (discount factor)
+      * Preserves optimal policy while accelerating learning
+    - Enhanced exploration system (prevents looping):
+      * First visit: +0.1 exploration bonus
+      * Early revisits (2-3): -0.05 * visit_count penalty
+      * Frequent revisits (4+): -0.1 * (visit_count - 3)^1.5 penalty
+      * Unexplored neighbor bonus: +0.02 per unexplored adjacent cell
+    - Total reward: r = r_env + r_shaping + r_exploration + r_neighbor_bonus
     
     Options:
     - boundary_only (bool): If True, start and goal are restricted to boundary cells only.
@@ -213,12 +220,62 @@ class SimpleGridWorld(Environment):
         self.current_pos = self.start_pos
         self.done = False
         
+        # Reset previous action for state representation
+        self.prev_action = 4  # Initialize to 'none' action
+        
         # Reset visit tracking
         self.visit_count = {}
         self.visit_count[self.start_pos] = 1  # Start position is visited once
         
         # startup_message(f"{self.name}🔄 Episode reset. Start: {self.start_pos}, Goal: {self.goal_pos}, Obstacles: {len(self.obstacles)}")
         return self._get_state()
+    
+     # Helper function for Manhattan distance
+    def manhattan_distance(self, pos1, pos2):
+        return abs(pos1[0] - pos2[0]) + abs(pos1[1] - pos2[1])
+    
+    def _get_state(self):
+        # Egocentric view: channels = [obstacle/boundary, unseen(=1)/seen(=0)]
+        r = self.observation_radius
+        H, W = 2*r+1, 2*r+1
+        obs_ch = np.zeros((H, W), dtype=np.float32)
+        vis_ch = np.zeros((H, W), dtype=np.float32)
+
+        goal_pos = self.goal_pos
+        
+        # current_pos is (row, col)
+        current_row, current_col = self.current_pos
+        
+        for dr in range(-r, r+1):
+            for dc in range(-r, r+1):
+                world_row = current_row + dr
+                world_col = current_col + dc
+                world_pos = (world_row, world_col)
+                
+                if not (0 <= world_row < self.size and 0 <= world_col < self.size):
+                    obs_ch[dr+r, dc+r] = 1.0  # boundary as obstacle
+                    vis_ch[dr+r, dc+r] = 0.0
+                else:
+                    obs_ch[dr+r, dc+r] = 1.0 if world_pos in self.obstacles else 5.0 if world_pos == goal_pos else 0.0
+                    vis_ch[dr+r, dc+r] = 1.0 if self.visit_count.get(world_pos, 0) == 0 else 0.0
+
+        # goal-relative features (normalized)
+        # goal_pos and current_pos are both (row, col)
+        goal_row, goal_col = self.goal_pos
+        dr_to_goal = (goal_row - current_row) / (self.size - 1)  # row difference
+        dc_to_goal = (goal_col - current_col) / (self.size - 1)  # col difference
+        d = self.manhattan_distance(self.current_pos, self.goal_pos) / (2*(self.size-1))
+        vec = np.array([dc_to_goal, dr_to_goal, d], dtype=np.float32)
+
+        # prev action one-hot (5: up,down,left,right,none)
+        pa = np.zeros(5, dtype=np.float32)
+        prev_action = getattr(self, 'prev_action', 4)  # Default to 'none' action if not set
+        pa[prev_action] = 1.0
+        vec = np.concatenate([vec, pa], axis=0)  # length = 8
+
+        grid_obs = np.stack([obs_ch, vis_ch], axis=-1)
+
+        return {'grid': grid_obs, 'vector': vec}
     
     def step(self, action):
         """
@@ -235,141 +292,181 @@ class SimpleGridWorld(Environment):
         if self.done:
             return self._get_state(), 0, True, info
         
-        # Store previous position for distance calculation
+        # Store previous action for state representation
+        self.prev_action = action
+        
+        # Store previous position for potential-based shaping
         prev_pos = self.current_pos
         
-        # Define action effects
+        # Define action effects (row_delta, col_delta)
         actions = {0: (-1, 0), 1: (0, 1), 2: (1, 0), 3: (0, -1)}
-        dy, dx = actions[action]
+        dr, dc = actions[action]
         
-        # Calculate new position
-        new_y = self.current_pos[0] + dy
-        new_x = self.current_pos[1] + dx
-        new_pos = (new_y, new_x)
+        # Calculate new position (current_pos is (row, col))
+        current_row, current_col = self.current_pos
+        new_row = current_row + dr
+        new_col = current_col + dc
+        new_pos = (new_row, new_col)
         
-        # Calculate Manhattan distance to goal for reward shaping
-        def manhattan_distance(pos1, pos2):
-            return abs(pos1[0] - pos2[0]) + abs(pos1[1] - pos2[1])
+        # Potential function: Φ(s) = -Manhattan distance to goal
+        phi_prev = -self.manhattan_distance(prev_pos, self.goal_pos)
         
-        prev_distance = manhattan_distance(prev_pos, self.goal_pos)
-        
-        # Check boundaries
-        if new_y < 0 or new_y >= self.size or new_x < 0 or new_x >= self.size:
-            reward = -1.0  # Penalty for hitting boundary
-            # Stay in current position, so distance reward is 0
-            distance_reward = 0
+        # Check for invalid moves (boundaries or obstacles)
+        if (new_row < 0 or new_row >= self.size or new_col < 0 or new_col >= self.size or 
+            new_pos in self.obstacles):
+            # Invalid move: stay in current position
+            r_env = -0.5  # Penalty for invalid move
+            r_shaping = 0  # No shaping since we didn't move
+            
+            # Still apply exploration penalty for staying in same place
+            current_visit_count = self.visit_count.get(self.current_pos, 0)
+            if current_visit_count <= 3:
+                r_int = -0.02 * current_visit_count  # Small penalty for repeated invalid moves
+            else:
+                r_int = -0.05 * (current_visit_count - 3) ** 1.2  # Growing penalty
+            
+            reward = r_env + r_shaping + r_int
+            
+            if new_pos in self.obstacles:
+                episode_message(f"{self.name}💥 Hit obstacle!")
+            
         else:
+            # Valid move: update position
             self.current_pos = new_pos
-            new_distance = manhattan_distance(new_pos, self.goal_pos)
             
             # Update visit count for the new position
             if new_pos not in self.visit_count:
-                self.visit_count[new_pos] = 0       
-
-            # Visit penalty: penalize revisiting locations
-            visit_penalty = -0.1 * (self.visit_count[new_pos] ** 2)  # No penalty for first visit
-
+                self.visit_count[new_pos] = 0
             self.visit_count[new_pos] += 1
             
-            # Distance-based reward: higher reward for being closer to goal
-            # Maximum Manhattan distance in size x size grid is 2 * (size - 1)
-            max_distance = (self.size - 1) + (self.size - 1)
+            # Calculate potential for new state
+            phi_new = -self.manhattan_distance(new_pos, self.goal_pos)
             
-            # Inverse distance reward: closer = higher reward
-            # Scale from 0 to 1, where 1 is at goal, 0 is furthest away
-            # distance_reward = (max_distance - new_distance + 1) / max_distance
-            # if new_distance > prev_distance:
-            #     distance_reward = -0.05  # Small penalty for moving away from goal
-            # distance_reward = (-1 if new_distance > prev_distance else 1) * (1 - (new_distance / max_distance)) * 0.1
-            distance_reward = 0
-            
-            # Calculate main reward based on new position
+            # Environment reward
             if new_pos == self.goal_pos:
-                reward = 10.0  # Big reward for reaching goal!
+                r_env = 5.0  # Reward for reaching goal
                 self.done = True
                 info["success"] = True
                 self.count += 1
-                episode_message(f"{self.name}🎉 Goal reached!: {self.count}" )
-            elif new_pos in self.obstacles:
-                reward = -5.0  # Penalty for hitting obstacle
-                self.done = True
-                episode_message(f"{self.name}💥 Hit obstacle!")
+                episode_message(f"{self.name}🎉 Goal reached!: {self.count}")
             else:
-                reward = -0.01  # Small penalty to encourage efficiency
-
-            final = reward + distance_reward + visit_penalty
-            # startup_message(f"{self.name}🔄 {final:.2f} = D {new_distance} < {prev_distance} = {distance_reward:.2f} | {reward:.2f} | V: {visit_penalty:.2f}")
-            # time.sleep(0.1)  # Small delay for smoother visualization
-
-            # Add distance reward and visit penalty to main reward
-            reward += distance_reward + visit_penalty
+                r_env = -0.01  # Small time pressure penalty per step
+            
+            # Potential-based shaping: r_shaping = γ*Φ(s') - Φ(s)
+            # Using γ = 0.95 (same as agent's discount factor)
+            r_shaping = 0.95 * phi_new - phi_prev
+            
+            # Enhanced exploration reward system to prevent looping
+            visit_count = self.visit_count[new_pos]
+            
+            if visit_count == 1:
+                # First visit: large exploration bonus
+                r_exploration = 0.1
+            elif visit_count <= 3:
+                # Early revisits: small penalty
+                r_exploration = -0.05 * visit_count
+            else:
+                # Frequent revisits: strong penalty (exponential)
+                r_exploration = -0.1 * (visit_count - 3) ** 1.5
+            
+            # Count unexplored neighbors to encourage exploration
+            unexplored_neighbors = 0
+            for dr, dc in [(-1, 0), (0, 1), (1, 0), (0, -1)]:
+                neighbor_pos = (new_pos[0] + dr, new_pos[1] + dc)
+                if (0 <= neighbor_pos[0] < self.size and 0 <= neighbor_pos[1] < self.size and
+                    neighbor_pos not in self.obstacles and 
+                    self.visit_count.get(neighbor_pos, 0) == 0):
+                    unexplored_neighbors += 1
+            
+            # Bonus for moving near unexplored areas
+            r_neighbor_bonus = 0.02 * unexplored_neighbors
+            
+            # Total exploration reward
+            r_int = r_exploration + r_neighbor_bonus
+            
+            # Total reward
+            reward = r_env + r_shaping + r_int
+            
+            # Optional debug info (uncomment to see reward breakdown)
+            # if visit_count <= 3 or visit_count % 5 == 0:  # Show for early visits or every 5th visit
+            #     episode_message(f"{self.name}🏆 Reward breakdown: env={r_env:.3f}, shaping={r_shaping:.3f}, explore={r_exploration:.3f}, neighbor={r_neighbor_bonus:.3f}, total={reward:.3f}")
         
         return self._get_state(), reward, self.done, info
     
-    def _get_state(self):
+    def _get_state1(self):
         """
-        Convert environment to state representation with position and visit history.
+        Convert environment to state representation with grid matrix + vector.
         
-        State format: [agentX, agentY, isTop, isRight, isBottom, isLeft, surrounding observations (radius=N)]
-        - Agent position (X then Y) normalized to [0, 1]
-        - Goal relative direction flags are binary indicators
-        - Surrounding observations within a Chebyshev radius of N ((2N+1)x(2N+1) excluding center):
-          * -1.0 if there is an obstacle or boundary
-          * Visit count (0, 1, 2, ...) for that position
+        State format: 
+        - Grid: (2N+1, 2N+1, 2) matrix where:
+          * Channel 0: obstacles/boundaries (-1) and visit counts (0+)
+          * Channel 1: goal indicator (1 if goal is at this position, 0 otherwise)
+        - Vector: [dx_to_goal, dy_to_goal, distance_to_goal, isTop, isRight, isBottom, agentX, agentY] (8 elements)
         
         Returns:
-            np.array: State vector of size 6 + ((2N+1)^2 - 1)
+            dict: {'grid': grid_matrix, 'vector': vector_state}
         """
         agent_row, agent_col = self.current_pos
         goal_row, goal_col = self.goal_pos
         
-        # Normalize positions to [0, 1] range
-        state = [
-            agent_col / (self.size - 1),  # agentX (normalized)
-            agent_row / (self.size - 1),  # agentY (normalized) 
+        R = self.observation_radius
+        grid_size = 2 * R + 1
+        
+        # Initialize grid matrix (grid_size, grid_size, 2)
+        grid = np.zeros((grid_size, grid_size, 2), dtype=np.float32)
+        
+        # Fill grid around agent
+        for i in range(grid_size):
+            for j in range(grid_size):
+                # Convert grid coordinates to world coordinates
+                world_row = agent_row + (i - R)
+                world_col = agent_col + (j - R)
+                world_pos = (world_row, world_col)
+                
+                # Channel 0: obstacles/boundaries and visit counts
+                if 0 <= world_row < self.size and 0 <= world_col < self.size:
+                    if world_pos in self.obstacles:
+                        grid[i, j, 0] = -1.0  # Obstacle
+                    else:
+                        # Visit count for this position
+                        visit_count = self.visit_count.get(world_pos, 0)
+                        grid[i, j, 0] = float(visit_count)
+                else:
+                    grid[i, j, 0] = -1.0  # Out of bounds
+                
+                # Channel 1: goal indicator
+                if world_row == goal_row and world_col == goal_col:
+                    grid[i, j, 1] = 1.0
+                else:
+                    grid[i, j, 1] = 0.0
+        
+        # Create vector state
+        dc_to_goal = goal_col - agent_col  # column difference (horizontal)
+        dr_to_goal = goal_row - agent_row  # row difference (vertical)
+        distance_to_goal = abs(dc_to_goal) + abs(dr_to_goal)  # Manhattan distance
+        
+        vector = np.array([
+            dc_to_goal / self.size,       # dx_to_goal (normalized)
+            dr_to_goal / self.size,       # dy_to_goal (normalized)
+            distance_to_goal / (2 * self.size),  # distance_to_goal (normalized)
             1 if goal_row < agent_row else 0,   # isTop
             1 if goal_col > agent_col else 0,   # isRight
             1 if goal_row > agent_row else 0,   # isBottom
-            1 if goal_col < agent_col else 0,   # isLeft
-        ]
+            agent_col / (self.size - 1),  # agentX (normalized)
+            agent_row / (self.size - 1),  # agentY (normalized)
+        ], dtype=np.float32)
         
-        # Surrounding observations within radius N
-        R = self.observation_radius
-        offsets = [
-            (dy, dx)
-            for dy in range(-R, R + 1)
-            for dx in range(-R, R + 1)
-            if not (dy == 0 and dx == 0)
-        ]
-        
-        for dy, dx in offsets:
-            world_row = agent_row + dy
-            world_col = agent_col + dx
-            world_pos = (world_row, world_col)
-            
-            # Check if position is within bounds
-            if 0 <= world_row < self.size and 0 <= world_col < self.size:
-                # Check if there's an obstacle at this position
-                if world_pos in self.obstacles:
-                    observation = -1.0  # Obstacle
-                else:
-                    # Get visit count for this position (0 if never visited)
-                    visit_count = self.visit_count.get(world_pos, 0)
-                    observation = float(visit_count)
-            else:
-                # Out of bounds - treat as obstacle
-                observation = -1.0
-            
-            state.append(observation)
-        
-        return np.array(state, dtype=np.float32)
+        return {'grid': grid, 'vector': vector}
     
     @property
     def observation_space_shape(self):
         """Get the shape of the observation space for the configured radius N."""
         R = self.observation_radius
-        state_len = 6 + ((2 * R + 1) ** 2 - 1)
-        return (state_len,)
+        grid_size = 2 * R + 1
+        return {
+            'grid': (grid_size, grid_size, 2),
+            'vector': (8,)
+        }
     
     @property
     def action_space_size(self):
@@ -416,18 +513,15 @@ class SimpleGridWorld(Environment):
     
     def extract_agent_position_from_state(self, state):
         """
-        Extract the agent position from a state vector.
+        Extract the agent position from a state observation.
         
         Args:
-            state: State observation [agentX, agentY, isTop, isRight, isBottom, isLeft, local obs]
+            state: State observation dict with 'grid' and 'vector' keys
             
         Returns:
             tuple: (row, col) denormalized position
         """
-        # Note: state encodes X first (col), then Y (row)
-        agent_col = int(state[0] * (self.size - 1))
-        agent_row = int(state[1] * (self.size - 1))
-        return (agent_row, agent_col)
+        return self.current_pos
     
     def close(self):
         """Close the pygame window."""

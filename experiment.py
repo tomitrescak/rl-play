@@ -13,7 +13,7 @@ config = {
 
     # Network configuration
     "network_type": "dense",  # Network type for the agent
-    "hidden_layers": [512, 256, 128, 64],  # Hidden layers for the agent's neural network
+    "hidden_layers": [128, 64],  # Hidden layers for the agent's neural network
 
     # General Configuration
     "target_success_rate": 0.99,  # Target success rate for early stopping

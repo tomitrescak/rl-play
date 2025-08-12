@@ -141,41 +141,80 @@ class Network:
             raise ValueError(f"Unknown network type: {self.network_type}")
     
     def _build_dense_network(self) -> keras.Model:
-        """Build a dense (fully connected) network."""
-        inputs = keras.Input(shape=self.input_shape)
-        
-        # Flatten if needed
-        if len(self.input_shape) > 1:
-            x = layers.Flatten()(inputs)
-        else:
-            x = inputs
-        
-        # Hidden layers with dropout and batch normalization
-        for units in self.hidden_layers:
-            x = layers.Dense(units, activation='relu')(x)
-            # x = layers.BatchNormalization()(x)
-            # x = layers.Dropout(0.2)(x)
-        
-        if self.dueling:
-            # Dueling architecture
-            # Value stream
-            value_stream = layers.Dense(256, activation='relu')(x)
-            value_stream = layers.Dense(1, name='value')(value_stream)
+        """Build a hybrid network for grid + vector input."""
+        if isinstance(self.input_shape, dict):
+            # New hybrid format: grid + vector
+            grid_shape = self.input_shape['grid']
+            vec_shape = self.input_shape['vector']
             
-            # Advantage stream
-            advantage_stream = layers.Dense(256, activation='relu')(x)
-            advantage_stream = layers.Dense(self.output_size, name='advantage')(advantage_stream)
+            # Grid input through CNN
+            grid_input = keras.Input(shape=grid_shape, name="grid")
+            x = layers.Conv2D(16, 3, padding="valid", activation="relu")(grid_input)
+            x = layers.Conv2D(32, 3, padding="valid", activation="relu")(x)
+            x = layers.Flatten()(x)
             
-            # Combine streams
-            # Q(s,a) = V(s) + (A(s,a) - mean(A(s,a)))
-            # Use custom layer instead of Lambda for better compatibility
-            advantage_mean = DuelingAdvantageNormalization()(advantage_stream)
-            outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
-        else:
-            # Standard DQN architecture
-            outputs = layers.Dense(self.output_size, name='q_values')(x)
+            # Vector input through dense layer
+            vec_input = keras.Input(shape=vec_shape, name="vector")
+            y = layers.Dense(64, activation="relu")(vec_input)
+            
+            # Concatenate both paths
+            z = layers.Concatenate()([x, y])
+            
+            # Hidden layers
+            for units in self.hidden_layers:
+                z = layers.Dense(units, activation='relu')(z)
+            
+            if self.dueling:
+                # Dueling architecture
+                value_stream = layers.Dense(256, activation='relu')(z)
+                value_stream = layers.Dense(1, name='value')(value_stream)
+                
+                advantage_stream = layers.Dense(256, activation='relu')(z)
+                advantage_stream = layers.Dense(self.output_size, name='advantage')(advantage_stream)
+                
+                advantage_mean = DuelingAdvantageNormalization()(advantage_stream)
+                outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
+            else:
+                outputs = layers.Dense(self.output_size, name='q_values')(z)
+            
+            return keras.Model(inputs=[grid_input, vec_input], outputs=outputs)
         
-        return keras.Model(inputs=inputs, outputs=outputs)
+        else:
+            # Legacy dense network for backward compatibility
+            inputs = keras.Input(shape=self.input_shape)
+            
+            # Flatten if needed
+            if len(self.input_shape) > 1:
+                x = layers.Flatten()(inputs)
+            else:
+                x = inputs
+            
+            # Hidden layers with dropout and batch normalization
+            for units in self.hidden_layers:
+                x = layers.Dense(units, activation='relu')(x)
+                # x = layers.BatchNormalization()(x)
+                # x = layers.Dropout(0.2)(x)
+            
+            if self.dueling:
+                # Dueling architecture
+                # Value stream
+                value_stream = layers.Dense(256, activation='relu')(x)
+                value_stream = layers.Dense(1, name='value')(value_stream)
+                
+                # Advantage stream
+                advantage_stream = layers.Dense(256, activation='relu')(x)
+                advantage_stream = layers.Dense(self.output_size, name='advantage')(advantage_stream)
+                
+                # Combine streams
+                # Q(s,a) = V(s) + (A(s,a) - mean(A(s,a)))
+                # Use custom layer instead of Lambda for better compatibility
+                advantage_mean = DuelingAdvantageNormalization()(advantage_stream)
+                outputs = layers.Add()([value_stream, layers.Subtract()([advantage_stream, advantage_mean])])
+            else:
+                # Standard DQN architecture
+                outputs = layers.Dense(self.output_size, name='q_values')(x)
+            
+            return keras.Model(inputs=inputs, outputs=outputs)
     
     def _build_cnn_network(self) -> keras.Model:
         """Build a convolutional neural network for image inputs."""
@@ -243,22 +282,48 @@ class Network:
         
         return keras.Model(inputs=inputs, outputs=outputs)
     
-    def predict(self, states: np.ndarray) -> np.ndarray:
+    def predict(self, states) -> np.ndarray:
         """
         Predict Q-values for given states.
         
         Args:
-            states: Input states
+            states: Input states (dict with 'grid' and 'vector' or numpy array for legacy)
             
         Returns:
             Predicted Q-values
         """
-        # Ensure input is float32 for optimal GPU performance
-        if states.dtype != np.float32:
-            states = states.astype(np.float32)
-        
-        # Use direct model call for better compatibility
-        predictions = self.model(states, training=False)
+        # Handle different input formats
+        if isinstance(states, dict):
+            # New format: dict with 'grid' and 'vector'
+            grid_data = states['grid']
+            vec_data = states['vector']
+            
+            # Ensure inputs are float32 for optimal GPU performance
+            if grid_data.dtype != np.float32:
+                grid_data = grid_data.astype(np.float32)
+            if vec_data.dtype != np.float32:
+                vec_data = vec_data.astype(np.float32)
+            
+            # Add batch dimension if needed
+            if len(grid_data.shape) == 3:  # Single sample
+                grid_data = np.expand_dims(grid_data, axis=0)
+                vec_data = np.expand_dims(vec_data, axis=0)
+            
+            predictions = self.model([grid_data, vec_data], training=False)
+            
+        elif isinstance(states, list) and isinstance(states[0], dict):
+            # Batch of dict states
+            grid_batch = np.array([s['grid'] for s in states], dtype=np.float32)
+            vec_batch = np.array([s['vector'] for s in states], dtype=np.float32)
+            
+            predictions = self.model([grid_batch, vec_batch], training=False)
+            
+        else:
+            # Legacy format: numpy array
+            if states.dtype != np.float32:
+                states = states.astype(np.float32)
+            
+            predictions = self.model(states, training=False)
         
         # Convert to numpy if needed
         if isinstance(predictions, tf.Tensor):
@@ -270,33 +335,57 @@ class Network:
         
         return predictions
     
-    def train_on_batch(self, states: np.ndarray, targets: np.ndarray) -> float:
+    def train_on_batch(self, states, targets: np.ndarray) -> float:
         """
         Train the network on a batch of data.
         
         Args:
-            states: Input states
+            states: Input states (dict with 'grid' and 'vector' or numpy array for legacy)
             targets: Target Q-values
             
         Returns:
             Training loss
         """
-        # Ensure inputs are float32
-        if states.dtype != np.float32:
-            states = states.astype(np.float32)
+        # Ensure targets are float32
         if targets.dtype != np.float32:
             targets = targets.astype(np.float32)
+        
+        # Handle different input formats
+        if isinstance(states, dict):
+            # New format: dict with 'grid' and 'vector'
+            grid_data = states['grid']
+            vec_data = states['vector']
+            
+            if grid_data.dtype != np.float32:
+                grid_data = grid_data.astype(np.float32)
+            if vec_data.dtype != np.float32:
+                vec_data = vec_data.astype(np.float32)
+            
+            inputs = [grid_data, vec_data]
+            
+        elif isinstance(states, list) and isinstance(states[0], dict):
+            # Batch of dict states
+            grid_batch = np.array([s['grid'] for s in states], dtype=np.float32)
+            vec_batch = np.array([s['vector'] for s in states], dtype=np.float32)
+            
+            inputs = [grid_batch, vec_batch]
+            
+        else:
+            # Legacy format: numpy array
+            if states.dtype != np.float32:
+                states = states.astype(np.float32)
+            inputs = states
         
         # Use a simpler, more stable approach to avoid TensorFlow cancellation warnings
         try:
             # Use model.fit for more stable training
-            history = self.model.fit(states, targets, batch_size=len(states), 
+            history = self.model.fit(inputs, targets, batch_size=len(targets), 
                                    epochs=1, verbose=0, shuffle=False)
             loss = history.history['loss'][0]
         except Exception as e:
             # Simpler fallback without @tf.function decorator
             with tf.GradientTape() as tape:
-                predictions = self.model(states, training=True)
+                predictions = self.model(inputs, training=True)
                 loss = tf.reduce_mean(tf.square(targets - predictions))
             
             gradients = tape.gradient(loss, self.model.trainable_variables)

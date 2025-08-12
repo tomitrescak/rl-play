@@ -46,14 +46,22 @@ class DDQNAgent:
         Initialize the DDQN agent.
         
         Args:
-            state_size (int): Size of the state space
+            state_size (int or dict): Size of the state space (legacy) or dict with shapes
             action_size (int): Number of possible actions
             learning_rate (float): Learning rate for neural networks
             grid_size (int): Size of the grid world (for boundary checking)
             environment (Environment, optional): Reference to the environment for action validation
             use_gpu (bool): Whether to use GPU if available
         """
-        self.state_size = state_size
+        # Handle both legacy int state_size and new dict format
+        if isinstance(state_size, dict):
+            self.state_shape = state_size
+            input_shape = state_size
+        else:
+            # Legacy format - convert to simple tuple
+            self.state_shape = (state_size,)
+            input_shape = (state_size,)
+            
         self.action_size = action_size
         self.grid_size = grid_size
         self.environment = environment
@@ -76,7 +84,7 @@ class DDQNAgent:
         
         # Neural networks - using shared Network class with dense dueling architecture
         self.main_network = Network(
-            input_shape=(state_size,),
+            input_shape=input_shape,
             output_size=action_size,
             hidden_layers=config["hidden_layers"],
             learning_rate=learning_rate,
@@ -85,7 +93,7 @@ class DDQNAgent:
             use_gpu=use_gpu
         )
         self.target_network = Network(
-            input_shape=(state_size,),
+            input_shape=input_shape,
             output_size=action_size,
             hidden_layers=config["hidden_layers"],
             learning_rate=learning_rate,
@@ -146,7 +154,7 @@ class DDQNAgent:
         Uses the environment's valid action methods to ensure boundary compliance.
         
         Args:
-            state: Current state observation [agentX, agentY, goalX, goalY, 8 surrounding obs]
+            state: Current state observation (dict with 'grid' and 'vector' or legacy array)
             training (bool): Whether in training mode (affects exploration)
             
         Returns:
@@ -167,10 +175,19 @@ class DDQNAgent:
         else:
             # Exploit: choose valid action with highest Q-value
             # Ensure state has batch dimension for network prediction
-            if len(state.shape) == 1:
-                state_batch = state.reshape(1, -1)
+            if isinstance(state, dict):
+                # New format: add batch dimension
+                state_batch = {
+                    'grid': np.expand_dims(state['grid'], axis=0),
+                    'vector': np.expand_dims(state['vector'], axis=0)
+                }
             else:
-                state_batch = state
+                # Legacy format
+                if len(state.shape) == 1:
+                    state_batch = state.reshape(1, -1)
+                else:
+                    state_batch = state
+                    
             q_values = self.main_network.predict(state_batch)
             
             # Mask invalid actions by setting their Q-values to very low values

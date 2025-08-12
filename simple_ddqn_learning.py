@@ -111,14 +111,14 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     # Create environment and agent
     target_success_rate = config['target_success_rate']  # Target success rate for early stopping
     env = SimpleGridWorld()
-    state_size = env.observation_space_shape[0]  # New state: 2 (agent pos) + 4 (goal dir flags) + local obs
+    state_shape = env.observation_space_shape  # New hybrid format: dict with 'grid' and 'vector' shapes
     
     # Calculate epsilon decay to reach 0.05 after 80% of episodes
     episodes_to_decay = int(episodes * 0.8)
     epsilon_decay = (0.05 / 1.0) ** (1 / episodes_to_decay)  # From 1.0 to 0.05 in 80% episodes
     
     agent = DDQNAgent(
-        state_size=state_size, 
+        state_size=state_shape, 
         action_size=4, 
         learning_rate=0.003, 
         grid_size=env.size,
