@@ -17,6 +17,7 @@ import threading
 import time
 
 from ddqn.environment import Environment
+from utils.console_dashboard import startup_message
 
 class LiveTrainingVisualizer:
     """
@@ -89,7 +90,7 @@ class LiveTrainingVisualizer:
         # Store original window size for reference only
         self._original_size = (self.window_width, self.window_height)
         
-        print(f"🎨 Window created with size: {self.window_width}x{self.window_height}")
+        startup_message(f"🎨 Window created with size: {self.window_width}x{self.window_height}")
         
         # Colors
         self.colors = {
@@ -123,13 +124,13 @@ class LiveTrainingVisualizer:
         self._render_lock = threading.Lock()
         self._running = True
         
-        print(f"🎨 LiveTrainingVisualizer initialized:")
-        print(f"   Window size: {self.window_width}x{self.window_height}")
-        print(f"   Grid size: {grid_size}x{grid_size} ({self.grid_width}x{self.grid_width}px)")
-        print(f"   Info panel: {right_panel_width}px width")
-        print(f"   Graph size: {self.graph_width}x{self.graph_height}px each")
-        print(f"   Number of graphs: {num_graphs}")
-        print(f"   Fixed window sizing enabled - no runtime resizing")
+        startup_message(f"🎨 LiveTrainingVisualizer initialized:")
+        startup_message(f"   Window size: {self.window_width}x{self.window_height}")
+        startup_message(f"   Grid size: {grid_size}x{grid_size} ({self.grid_width}x{self.grid_width}px)")
+        startup_message(f"   Info panel: {right_panel_width}px width")
+        startup_message(f"   Graph size: {self.graph_width}x{self.graph_height}px each")
+        startup_message(f"   Number of graphs: {num_graphs}")
+        startup_message(f"   Fixed window sizing enabled - no runtime resizing")
     
     def _setup_layout(self):
         """Setup the layout rectangles for different components."""
@@ -168,11 +169,11 @@ class LiveTrainingVisualizer:
         max_y = max(rect.bottom for rect in [self.grid_rect, self.info_panel_rect] + self.graph_rects)
         
         if max_x > self.window_width or max_y > self.window_height:
-            print(f"⚠️ Layout validation: max_x={max_x}, max_y={max_y}, window={self.window_width}x{self.window_height}")
+            startup_message(f"⚠️ Layout validation: max_x={max_x}, max_y={max_y}, window={self.window_width}x{self.window_height}")
             # Adjust window size if needed
             self.window_width = max(self.window_width, max_x + self.spacing)
             self.window_height = max(self.window_height, max_y + self.spacing)
-            print(f"🔧 Window size adjusted to: {self.window_width}x{self.window_height}")
+            startup_message(f"🔧 Window size adjusted to: {self.window_width}x{self.window_height}")
 
     def _draw_info_panel(self, episode_info: Dict[str, Any]):
         """Draw the episode information panel."""
@@ -355,11 +356,11 @@ class LiveTrainingVisualizer:
                 return True
                 
             except pygame.error as e:
-                print(f"🚫 Pygame error in render: {e}")
+                startup_message(f"🚫 Pygame error in render: {e}")
                 self._running = False
                 return False
             except Exception as e:
-                print(f"🚫 Unexpected error in render: {e}")
+                startup_message(f"🚫 Unexpected error in render: {e}")
                 self._running = False
                 return False
     
@@ -384,7 +385,7 @@ class LiveTrainingVisualizer:
             daemon=True
         )
         self.demo_thread.start()
-        print("🎬 Async demonstration thread started by visualizer!")
+        startup_message("🎬 Async demonstration thread started by visualizer!")
         return self.demo_thread
     
     def stop(self):
@@ -406,7 +407,7 @@ class LiveTrainingVisualizer:
             raise ValueError("env parameter is mandatory and cannot be None")
         
         demo_env = env_init()  # Create a new environment instance
-        print("🎬 Starting continuous async demonstration thread...")
+        startup_message("🎬 Starting continuous async demonstration thread...")
         
         # Create a separate environment for demonstrations
         self.grid_render_function = demo_env.render_grid  # Use the environment's render function
@@ -439,19 +440,19 @@ class LiveTrainingVisualizer:
                         break
                         
                 except pygame.error as e:
-                    print(f"🚫 [DEMO] Pygame error in async demonstration: {e}")
+                    startup_message(f"🚫 [DEMO] Pygame error in async demonstration: {e}")
                     break
                 except Exception as e:
-                    print(f"🚫 [DEMO] Error in async demonstration: {e}")
+                    startup_message(f"🚫 [DEMO] Error in async demonstration: {e}")
                     time.sleep(1.0)  # Wait before retrying
         
         except Exception as e:
-            print(f"🚫 [DEMO] Fatal error in async demonstration: {e}")
+            startup_message(f"🚫 [DEMO] Fatal error in async demonstration: {e}")
         
         finally:
             # Close demo environment
             # self.close()
-            print(f"🎬 Async demonstration thread stopped after {demo_count} demos.")
+            startup_message(f"🎬 Async demonstration thread stopped after {demo_count} demos.")
             self.close()
 
     def run_sync_demo(self, demo_env: Environment, agent, training_data=None, episode_num=None, close=False, max_steps=20, training_status={'running': True, 'successful_episodes': []}):
@@ -505,7 +506,7 @@ class LiveTrainingVisualizer:
             #         break
                 
         except Exception as e:
-            print(f"🚫 Error in sync demonstration: {e}")
+            startup_message(f"🚫 Error in sync demonstration: {e}")
             
         finally:
             if close:
@@ -621,7 +622,7 @@ class LiveTrainingVisualizer:
                 return False
             time.sleep(0.033)
         
-        print(f"🎬 [DEMO #{demo_count}] Episode {episode_num}: {total_reward:.2f} in {demo_steps} steps - {'✅' if success else '❌'}")
+        startup_message(f"🎬 [DEMO #{demo_count}] Episode {episode_num}: {total_reward:.2f} in {demo_steps} steps - {'✅' if success else '❌'}")
         return success
 
     def close(self):
@@ -631,11 +632,11 @@ class LiveTrainingVisualizer:
             try:
                 if pygame.get_init() and pygame.display.get_surface() is not None:
                     pygame.quit()
-                print("🎨 LiveTrainingVisualizer closed.")
+                startup_message("🎨 LiveTrainingVisualizer closed.")
             except pygame.error as e:
-                print(f"🚫 Pygame error during close: {e}")
+                startup_message(f"🚫 Pygame error during close: {e}")
             except Exception as e:
-                print(f"🚫 Error during close: {e}")
+                startup_message(f"🚫 Error during close: {e}")
     
     def is_running(self) -> bool:
         """Check if the visualizer is still running."""
@@ -673,9 +674,9 @@ class LiveTrainingVisualizer:
                     (self.window_width, self.window_height), 
                     pygame.DOUBLEBUF  # No RESIZABLE flag
                 )
-                print(f"🔒 Window size enforced: {self.window_width}x{self.window_height}")
+                startup_message(f"🔒 Window size enforced: {self.window_width}x{self.window_height}")
                 return True
             return False
         except pygame.error as e:
-            print(f"🚫 Error enforcing window size: {e}")
+            startup_message(f"🚫 Error enforcing window size: {e}")
             return False

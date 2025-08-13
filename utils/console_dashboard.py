@@ -25,9 +25,6 @@ from textual.widgets import RichLog, DataTable, Static, Header
 from textual.reactive import reactive
 from textual.screen import Screen
 
-from visualization.live_visualizer import LiveTrainingVisualizer
-
-
 
 class TrainingDashboard(Screen):
     """Main dashboard screen with proper layout."""
