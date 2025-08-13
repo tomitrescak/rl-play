@@ -333,8 +333,14 @@ class Network:
             # Legacy format: numpy array
             if states.dtype != np.float32:
                 states = states.astype(np.float32)
-            
-            predictions = self.model(states, training=False)
+
+            try:
+                predictions = self.model(states, training=False)
+                print("Original")
+            except:
+                states = np.expand_dims(states, axis=0) if len(states.shape) > 2 else states
+                
+                predictions = self.model(states, training=False)
         
         # Convert to numpy if needed
         if isinstance(predictions, tf.Tensor):

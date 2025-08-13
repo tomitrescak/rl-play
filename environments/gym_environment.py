@@ -40,10 +40,7 @@ class GymEnvironment(Environment):
         # Create the environment
         try:
             # Try gymnasium first
-            if render_mode:
-                self.env = gym.make(env_name, render_mode=render_mode, **kwargs)
-            else:
-                self.env = gym.make(env_name, **kwargs)
+            self.env = gym.make(env_name, render_mode=render_mode, continuous=False, **kwargs)
         except Exception as e:
             # Fallback to gym if gymnasium fails
             try:
@@ -93,7 +90,7 @@ class GymEnvironment(Environment):
         elif "bipedalwalker" in env_name_lower:
             return [f"Joint {i}" for i in range(self.action_space_size)]
         elif "carracing" in env_name_lower:
-            return ["Steer", "Gas", "Brake"]
+            return ["nothing", "Right", "Left", "Gas", "Brake"]
         else:
             return [f"Action {i}" for i in range(self.action_space_size)]
     
@@ -109,15 +106,16 @@ class GymEnvironment(Environment):
     
     def _get_observation_shape(self) -> Tuple[int, ...]:
         """Get observation space shape."""
-        obs_space = self.env.observation_space
+        # obs_space = self.env.observation_space
         
-        if hasattr(obs_space, 'shape'):
-            return obs_space.shape[0]
-        elif hasattr(obs_space, 'n'):
-            # Discrete observation space
-            return (obs_space.n,)
-        else:
-            raise ValueError(f"Unsupported observation space: {type(obs_space)}")
+        # if hasattr(obs_space, 'shape'):
+        #     return obs_space.shape[0]
+        # elif hasattr(obs_space, 'n'):
+        #     # Discrete observation space
+        #     return (obs_space.n,)
+        # else:
+        #     raise ValueError(f"Unsupported observation space: {type(obs_space)}")
+        return self.env.observation_space.shape
         
     def get_valid_actions(self):
         """Get all valid actions for this environment."""
@@ -158,7 +156,8 @@ class GymEnvironment(Environment):
         """Take a step in the environment."""
         try:
             # Gymnasium style (returns 5 values)
-            obs, reward, terminated, truncated, info = self.env.step(action)
+            items = self.env.step(action)
+            obs, reward, terminated, truncated, info = items
             done = terminated or truncated
         except ValueError:
             # Old gym style (returns 4 values)

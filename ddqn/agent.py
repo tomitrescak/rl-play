@@ -56,6 +56,10 @@ class DDQNAgent:
         if isinstance(state_size, dict):
             self.state_shape = state_size
             input_shape = state_size
+        elif isinstance(state_size, tuple):
+            # State size is already a tuple
+            self.state_shape = state_size
+            input_shape = state_size
         else:
             # Legacy format - convert to simple tuple
             self.state_shape = (state_size,)
@@ -198,7 +202,7 @@ class DDQNAgent:
             
             action = np.argmax(masked_q_values)
         
-        return action
+        return int(action)
     
     def remember(self, state, action, reward, next_state, done):
         """
