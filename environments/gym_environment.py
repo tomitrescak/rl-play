@@ -132,7 +132,7 @@ class GymEnvironment(Environment):
             return action_space.n
         elif hasattr(action_space, 'shape'):
             # Continuous action space - not supported yet
-            raise ValueError("Continuous action spaces not supported yet")
+            return action_space.shape[0]
         else:
             raise ValueError(f"Unsupported action space: {type(action_space)}")
     

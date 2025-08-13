@@ -548,6 +548,13 @@ class SimpleGridWorld(Environment):
                         self.cell_size - 2
                     )
                     pygame.draw.rect(surface, color, cell_rect)
+                    
+                    # Draw visit count number if cell is large enough
+                    if self.cell_size > 30 and visits > 0:
+                        font = pygame.font.SysFont(None, max(12, self.cell_size // 4))
+                        visit_text = font.render(str(visits), True, self.colors['black'])
+                        text_rect = visit_text.get_rect(center=cell_rect.center)
+                        surface.blit(visit_text, text_rect)
             
             # Draw obstacles
             for obs_row, obs_col in self.obstacles:
@@ -631,6 +638,13 @@ class SimpleGridWorld(Environment):
                         self.cell_size - 2
                     )
                     pygame.draw.rect(self.screen, color, cell_rect)
+                    
+                    # Draw visit count number if cell is large enough
+                    if self.cell_size > 30 and visits > 0:
+                        font = pygame.font.SysFont(None, max(12, self.cell_size // 4))
+                        visit_text = font.render(str(visits), True, self.colors['black'])
+                        text_rect = visit_text.get_rect(center=cell_rect.center)
+                        self.screen.blit(visit_text, text_rect)
             
             # Draw obstacles
             for obs_row, obs_col in self.obstacles:
