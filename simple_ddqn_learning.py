@@ -46,7 +46,7 @@ def create_environment(env_name: str = "simple_grid_world"):
     if env_name == "simple_grid_world":
         # Return a factory function for simple grid world (ignoring extra parameters)
         def simple_grid_factory(is_demo: bool = False, render_mode=None):
-            return SimpleGridWorld()
+            return SimpleGridWorld(is_demo=is_demo, render_mode=render_mode)
         return simple_grid_factory
     else:
         # Return a factory function for gymnasium environments
@@ -187,6 +187,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, demo_mode='sync',
                 num_graphs=4, 
                 grid_size=getattr(train_env, 'size', 10),
             )
+            visualizer.init_graphics()
             startup_message("🎬 Live visualization in sync mode started!")
         except Exception as e:
             startup_message(f"⚠️ Could not start live visualization: {e}")
@@ -205,8 +206,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, demo_mode='sync',
             
         except Exception as e:
             startup_message(f"⚠️ Failed to save final model: {e}")
-    
-    # vis = Visualiser()
+
 
     # Training loop with multiple stopping conditions
     start_time = time.time()
@@ -229,11 +229,11 @@ def train_ddqn_agent(episodes=500, render_frequency=1, demo_mode='sync',
         found_target = False
         last_action = None  # Track last action for episode info
 
-        base_episode_info = {
-            'episode': episode,
-            'buffer_size': len(agent.replay_buffer) if hasattr(agent, 'replay_buffer') else 0
-        }
-        visualizer.update_episode_info(base_episode_info)
+        if visualizer is not None:
+            visualizer.update_episode_info({
+                'episode': episode,
+                'buffer_size': len(agent.replay_buffer) if hasattr(agent, 'replay_buffer') else 0
+            })
 
         while True:
             # Agent selects action
@@ -266,21 +266,19 @@ def train_ddqn_agent(episodes=500, render_frequency=1, demo_mode='sync',
             if demo_mode == 'sync' and render_this_episode and visualizer:
                
                 # Update environment frame
-                if hasattr(env, 'render') and callable(env.render):
-                    frame = env.render(mode='rgb_array')
-                    if frame is not None:
-                        # Update only dynamic info that changes each step and render
-                        visualizer.update_episode_info({
-                            'step': episode_steps,
-                            'total_reward': total_reward,
-                            'last_action': env.actions_names[last_action] if hasattr(env, 'actions_names') and last_action is not None else 'N/A',
-                            'loss': reward,  # Show current step reward
-                            'result': f"Step {episode_steps}: {env.actions_names[last_action] if hasattr(env, 'actions_names') and last_action is not None else 'Action'}  $ {reward:.1f}"
-                        })
-                        visualizer.update_environment_frame(frame)
-                else:
-                    # For SimpleGridWorld, create a frame from render_grid
-                    visualizer.render_environment_state(env)
+                frame = env.render(mode='rgb_array')
+                if frame is not None:
+                    visualizer.update_environment_frame(frame)
+                
+                # Update only dynamic info that changes each step and render
+                step_update = {
+                    'step': episode_steps,
+                    'total_reward': total_reward,
+                    'last_action': env.actions_names[last_action] if hasattr(env, 'actions_names') and last_action is not None else 'N/A',
+                    'loss': reward,  # Show current step reward
+                    'result': f"Step {episode_steps}: {env.actions_names[last_action] if hasattr(env, 'actions_names') and last_action is not None else 'Action'} → {reward:.1f}"
+                }
+                visualizer.update_and_render(step_update)
             if done:
                 break
             
@@ -303,6 +301,10 @@ def train_ddqn_agent(episodes=500, render_frequency=1, demo_mode='sync',
         # Adaptive epsilon update (replaces unconditional on-success decay)
         agent.update_epsilon_adaptive(episode_reward=total_reward, action_counts=action_counts, success=found_target)
         
+        if visualizer is not None:
+            avg_loss = np.mean(episode_losses) if episode_losses else 0
+            visualizer.update_training_data(total_reward, avg_loss, agent.epsilon, episode_steps)
+        
         # Update live plots in visualizer (for sync mode) or shared references (for async mode)
         if demo_mode == 'sync' and visualizer:
             # NOW update plots with final episode data (plots only updated at episode end)
@@ -315,12 +317,14 @@ def train_ddqn_agent(episodes=500, render_frequency=1, demo_mode='sync',
                 'last_20': f"{np.sum(successful_episodes[-20:]):.0f} / 20 ({np.mean(successful_episodes[-20:]) * 100:.1f}%)",
                 'result': f"Episode {episode} Complete: Score {total_reward:.2f} in {episode_steps} steps - {'✅ SUCCESS!' if found_target else '❌ Failed'}"
             })
-            visualizer.update_plots(total_reward, avg_loss, agent.epsilon, episode_steps)
-        
+            visualizer.update_plots()
+            visualizer.render()
+
         elif demo_mode == 'async':
             # Update references for parallel demonstration
             agent_ref['episode'] = episode
             training_status['successful_episodes'] = successful_episodes
+
 
         # Progress reporting and demonstration
         episode_time = time.time() - episode_start
@@ -419,7 +423,7 @@ def main():
                        help='Save model every N episodes (0 to disable, default: 50)')
     parser.add_argument('--save-name', type=str, default='ddqn_model', 
                        help='Base name for saved model files (default: ddqn_model)')
-    parser.add_argument('--render-frequency', type=int, default=2,
+    parser.add_argument('--render-frequency', type=int, default=10,
                        help='Show progress every N episodes (default: 10)')
     parser.add_argument('--demo-mode', type=str, default='sync', choices=['none', 'async', 'sync'],
                        help='Demo visualization mode: none (no visualization), async (parallel thread), sync (main thread, default)')
@@ -470,6 +474,7 @@ def main():
             startup_message("🚀 Starting training with live visualization...")
             
             # Create environment factory
+            
             env_factory = create_environment(args.env)
             
             agent, scores, losses = train_ddqn_agent(

@@ -72,7 +72,7 @@ class SimpleGridWorld(Environment):
     - observation_radius (int): Chebyshev radius N for local observation window.
     """
 
-    def __init__(self, name="", is_demo=False, size=params['grid_size'], num_obstacles=params['num_obstacles'], observation_radius=params['observation_radius'], boundary_only=params['boundary_only']):
+    def __init__(self, name="", is_demo=False, render_mode: str | None = None):
         """Initialize the grid world environment.
         
         Args:
@@ -84,12 +84,12 @@ class SimpleGridWorld(Environment):
         """
         super().__init__("SimpleGridWorld")  # Call parent constructor
         
-        self.size = size
-        self.num_obstacles = num_obstacles
+        self.size = params['grid_size']
+        self.num_obstacles = params['num_obstacles']
         self.count = 0
         self.name = name
-        self.observation_radius = observation_radius
-        self.boundary_only = boundary_only
+        self.observation_radius = params['observation_radius']
+        self.boundary_only = params['boundary_only']
         self.max_steps = params.get("max_episode_steps", 30)  # Default max steps per episode
 
         if is_demo:
@@ -113,13 +113,16 @@ class SimpleGridWorld(Environment):
         self.max_distance = self.initial_distance
         
         # Pygame setup for visualization
-        pygame.init()
         self.cell_size = 80
-        
         self.window_size = self.size * self.cell_size
-        self.screen = pygame.display.set_mode((self.window_size, self.window_size))
-        pygame.display.set_caption("DDQN GridWorld")
-        self.clock = pygame.time.Clock()
+        self.step_pause = 0.15
+        
+        # pygame.display.set_mode()
+        # if render_mode == 'rgb_array' or render_mode == 'human':
+        #     # pygame.init()
+        #     self.screen = None # pygame.display.set_mode((self.window_size, self.window_size))
+        #     # pygame.display.set_caption("Simple Grid World")
+        #     # self.clock = pygame.time.Clock()
         
         # Colors
         self.colors = {
@@ -443,71 +446,7 @@ class SimpleGridWorld(Environment):
             # episode_message(f"{self.name}🏆 R: step={-0.01:.3f}, shaped={shaped_reward:.3f}, visit={visit_bonus:.3f}, total={reward:.3f} | Dist: {prev_distance}→{new_distance}, Visit: {visit_count}")
         
         return self._get_state(), reward, self.done, info
-    
-    def _get_state1(self):
-        """
-        Convert environment to state representation with grid matrix + vector.
-        
-        State format: 
-        - Grid: (2N+1, 2N+1, 2) matrix where:
-          * Channel 0: obstacles/boundaries (-1) and visit counts (0+)
-          * Channel 1: goal indicator (1 if goal is at this position, 0 otherwise)
-        - Vector: [dx_to_goal, dy_to_goal, distance_to_goal, isTop, isRight, isBottom, agentX, agentY] (8 elements)
-        
-        Returns:
-            dict: {'grid': grid_matrix, 'vector': vector_state}
-        """
-        agent_row, agent_col = self.current_pos
-        goal_row, goal_col = self.goal_pos
-        
-        R = self.observation_radius
-        grid_size = 2 * R + 1
-        
-        # Initialize grid matrix (grid_size, grid_size, 2)
-        grid = np.zeros((grid_size, grid_size, 2), dtype=np.float32)
-        
-        # Fill grid around agent
-        for i in range(grid_size):
-            for j in range(grid_size):
-                # Convert grid coordinates to world coordinates
-                world_row = agent_row + (i - R)
-                world_col = agent_col + (j - R)
-                world_pos = (world_row, world_col)
-                
-                # Channel 0: obstacles/boundaries and visit counts
-                if 0 <= world_row < self.size and 0 <= world_col < self.size:
-                    if world_pos in self.obstacles:
-                        grid[i, j, 0] = -1.0  # Obstacle
-                    else:
-                        # Visit count for this position
-                        visit_count = self.visit_count.get(world_pos, 0)
-                        grid[i, j, 0] = float(visit_count)
-                else:
-                    grid[i, j, 0] = -1.0  # Out of bounds
-                
-                # Channel 1: goal indicator
-                if world_row == goal_row and world_col == goal_col:
-                    grid[i, j, 1] = 1.0
-                else:
-                    grid[i, j, 1] = 0.0
-        
-        # Create vector state
-        dc_to_goal = goal_col - agent_col  # column difference (horizontal)
-        dr_to_goal = goal_row - agent_row  # row difference (vertical)
-        distance_to_goal = abs(dc_to_goal) + abs(dr_to_goal)  # Manhattan distance
-        
-        vector = np.array([
-            dc_to_goal / self.size,       # dx_to_goal (normalized)
-            dr_to_goal / self.size,       # dy_to_goal (normalized)
-            distance_to_goal / (2 * self.size),  # distance_to_goal (normalized)
-            1 if goal_row < agent_row else 0,   # isTop
-            1 if goal_col > agent_col else 0,   # isRight
-            1 if goal_row > agent_row else 0,   # isBottom
-            agent_col / (self.size - 1),  # agentX (normalized)
-            agent_row / (self.size - 1),  # agentY (normalized)
-        ], dtype=np.float32)
-        
-        return {'grid': grid, 'vector': vector}
+
     
     @property
     def observation_space_shape(self):
@@ -561,125 +500,6 @@ class SimpleGridWorld(Environment):
         # pygame.quit()
         pass
     
-    def render_grid(self, screen, rect, colors, fonts):
-        """
-        Render the SimpleGridWorld environment grid.
-        
-        Args:
-            screen: pygame screen surface
-            rect (pygame.Rect): Rectangle area to draw the grid in
-            colors (Dict): Color dictionary
-            fonts (Dict): Font dictionary
-        """
-        # Get current environment state
-        env_state = {
-            'current_pos': self.current_pos,
-            'goal_pos': self.goal_pos,
-            'obstacles': self.obstacles,
-            'visit_count': self.visit_count,
-            'size': self.size
-        }
-        
-        if not env_state:
-            # Draw placeholder
-            pygame.draw.rect(screen, colors['dark_gray'], rect)
-            text = fonts['medium'].render("Environment Loading...", True, colors['white'])
-            text_rect = text.get_rect(center=rect.center)
-            screen.blit(text, text_rect)
-            return
-        
-        # Fill background
-        pygame.draw.rect(screen, colors['light_blue'], rect)
-        
-        # Calculate cell size to fit in the given rectangle
-        cell_size = min(rect.width, rect.height) // env_state['size']
-        grid_width = cell_size * env_state['size']
-        grid_height = cell_size * env_state['size']
-        
-        # Center the grid in the rectangle
-        start_x = rect.x + (rect.width - grid_width) // 2
-        start_y = rect.y + (rect.height - grid_height) // 2
-        
-        # Draw grid lines
-        for i in range(env_state['size'] + 1):
-            # Vertical lines
-            x = start_x + i * cell_size
-            pygame.draw.line(screen, colors['gray'], 
-                           (x, start_y), (x, start_y + grid_height), 1)
-            # Horizontal lines
-            y = start_y + i * cell_size
-            pygame.draw.line(screen, colors['gray'], 
-                           (start_x, y), (start_x + grid_width, y), 1)
-        
-        # Draw visited cells (heat map)
-        visit_count = env_state.get('visit_count', {})
-        max_visits = max(visit_count.values()) if visit_count else 1
-        for pos, visits in visit_count.items():
-            row, col = pos
-            if visits > 0:
-                intensity = min(255, int(255 * visits / max_visits))
-                color = (255 - intensity//2, 255 - intensity//2, 255)
-                cell_rect = pygame.Rect(
-                    start_x + col * cell_size + 1,
-                    start_y + row * cell_size + 1,
-                    cell_size - 2,
-                    cell_size - 2
-                )
-                pygame.draw.rect(screen, color, cell_rect)
-                
-                # Draw visit count if cell is large enough
-                if cell_size > 30 and visits > 0:
-                    visit_text = fonts['small'].render(str(visits), True, colors['black'])
-                    text_rect = visit_text.get_rect(center=cell_rect.center)
-                    screen.blit(visit_text, text_rect)
-        
-        # Draw obstacles
-        obstacles = env_state.get('obstacles', set())
-        for obs_row, obs_col in obstacles:
-            cell_rect = pygame.Rect(
-                start_x + obs_col * cell_size,
-                start_y + obs_row * cell_size,
-                cell_size,
-                cell_size
-            )
-            pygame.draw.rect(screen, colors['red'], cell_rect)
-            
-            # Add 'X' if cell is large enough
-            if cell_size > 20:
-                x_text = fonts['medium'].render('X', True, colors['white'])
-                text_rect = x_text.get_rect(center=cell_rect.center)
-                screen.blit(x_text, text_rect)
-        
-        # Draw goal
-        goal_pos = env_state.get('goal_pos', (0, 0))
-        goal_row, goal_col = goal_pos
-        goal_rect = pygame.Rect(
-            start_x + goal_col * cell_size,
-            start_y + goal_row * cell_size,
-            cell_size,
-            cell_size
-        )
-        pygame.draw.rect(screen, colors['green'], goal_rect)
-        if cell_size > 20:
-            g_text = fonts['medium'].render('G', True, colors['white'])
-            text_rect = g_text.get_rect(center=goal_rect.center)
-            screen.blit(g_text, text_rect)
-        
-        # Draw agent
-        current_pos = env_state.get('current_pos', (0, 0))
-        agent_row, agent_col = current_pos
-        agent_rect = pygame.Rect(
-            start_x + agent_col * cell_size,
-            start_y + agent_row * cell_size,
-            cell_size,
-            cell_size
-        )
-        pygame.draw.rect(screen, colors['blue'], agent_rect)
-        if cell_size > 20:
-            a_text = fonts['medium'].render('A', True, colors['white'])
-            text_rect = a_text.get_rect(center=agent_rect.center)
-            screen.blit(a_text, text_rect)
-
     @property
     def actions_names(self):
         # Run episode
@@ -780,6 +600,9 @@ class SimpleGridWorld(Environment):
             return pygame.surfarray.array3d(surface).swapaxes(0, 1)
         
         elif mode == 'human':
+            
+                
+
             # Regular pygame rendering to window
             self.screen.fill(self.colors['light_blue'])
             

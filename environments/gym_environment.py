@@ -188,11 +188,6 @@ class GymEnvironment(Environment):
         except Exception as e:
             print(f"Rendering failed: {e}")
             return None
-    
-    def render_grid(self, screen, rect, colors, fonts):
-        pass
-        
-        
 
     @property
     def observation_space_shape(self) -> Tuple[int, ...]:

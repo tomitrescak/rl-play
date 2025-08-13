@@ -16,7 +16,9 @@ class Environment(ABC):
         self._done = False
         self._max_steps = 100000
         self._info = {}
-        
+        self.screen = None
+        self.step_pause = 0
+
     @abstractmethod
     def reset(self) -> np.ndarray:
         """
@@ -41,7 +43,7 @@ class Environment(ABC):
         pass
     
     @abstractmethod
-    def render_grid(self, screen, rect, colors, fonts):
+    def render(self, mode='human'):
         """
         Render the environment.
         
