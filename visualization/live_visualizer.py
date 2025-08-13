@@ -211,6 +211,30 @@ class LiveTrainingVisualizer:
 
         text = self.fonts['medium'].render(f"{episode_info.get('result', 'Training...')}", True, self.colors['black'])
         self.screen.blit(text, (self.info_panel_rect.x + 5, self.info_panel_rect.y + y_offset))
+
+    def update_episode_info(self, partial_info: Dict[str, Any]):
+        """
+        Update episode info with partial data (only fields that have changed).
+        
+        Args:
+            partial_info: Dictionary containing only the fields to update
+        """
+        if not hasattr(self, '_current_episode_info'):
+            self._current_episode_info = {}
+        
+        # Update only the provided fields
+        self._current_episode_info.update(partial_info)
+
+    def update_and_render(self, partial_info: Dict[str, Any] = None):
+        """
+        Update episode info and immediately render the visualization.
+        
+        Args:
+            partial_info: Optional dictionary containing fields to update
+        """
+        if partial_info:
+            self.update_episode_info(partial_info)
+        self._render_sync_mode()
        
     
     def _create_matplotlib_surface(self, data: List[float], title: str, color: str, 
@@ -315,12 +339,20 @@ class LiveTrainingVisualizer:
                 # Clear screen with fixed background
                 self.screen.fill(self.colors['background'])
                 
-                # Draw grid environment using the provided render function
-                # Pass the current environment state to the render function
-                #if env_state:
-                #    self.grid_render_function(self.screen, self.grid_rect, self.colors, self.fonts, env_state)
-                #else:
-                self.grid_render_function(self.screen, self.grid_rect, self.colors, self.fonts)
+                # Draw grid environment
+                if hasattr(self, '_current_frame') and self._current_frame is not None:
+                    # Display the environment frame from sync mode
+                    self._render_environment_frame(self._current_frame)
+                elif hasattr(self, 'grid_render_function') and self.grid_render_function:
+                    # Use the grid render function for async mode
+                    self.grid_render_function(self.screen, self.grid_rect, self.colors, self.fonts)
+                else:
+                    # Draw placeholder for grid area
+                    pygame.draw.rect(self.screen, self.colors['dark_gray'], self.grid_rect)
+                    font = pygame.font.Font(None, 24)
+                    text = font.render("Environment Loading...", True, self.colors['white'])
+                    text_rect = text.get_rect(center=self.grid_rect.center)
+                    self.screen.blit(text, text_rect)
                 
                 # Draw info panel
                 self._draw_info_panel(episode_info)
@@ -513,6 +545,130 @@ class LiveTrainingVisualizer:
                 self.close()
         return True
     
+    def update_plots(self, episode: int, reward: float, loss: float, epsilon: float, steps: int):
+        """
+        Update plots with new training data (for sync mode).
+        
+        Args:
+            episode: Current episode number
+            reward: Episode reward
+            loss: Training loss  
+            epsilon: Current epsilon value
+            steps: Number of steps in episode
+        """
+        # Store the training data for rendering
+        if not hasattr(self, '_training_data'):
+            self._training_data = {
+                'scores': [],
+                'losses': [],
+                'epsilons': [],
+                'steps': []
+            }
+        
+        # Add new data points
+        self._training_data['scores'].append(reward)
+        self._training_data['losses'].append(loss)
+        self._training_data['epsilons'].append(epsilon)
+        self._training_data['steps'].append(steps)
+        
+        # Keep only last 100 episodes for responsive plotting
+        if len(self._training_data['scores']) > 100:
+            for key in self._training_data:
+                self._training_data[key] = self._training_data[key][-100:]
+        
+        # Store current episode info
+        self._current_episode_info = {
+            'episode': episode,
+            'reward': reward,
+            'loss': loss,
+            'epsilon': epsilon,
+            'steps': steps
+        }
+        
+        # Render the visualization
+        self._render_sync_mode()
+    
+    def update_plots(self, reward: float, loss: float, epsilon: float, steps: int):
+        """
+        Update plots with new training data and detailed episode info (for sync mode).
+        
+        Args:
+            episode: Current episode number
+            reward: Episode reward
+            loss: Training loss  
+            epsilon: Current epsilon value
+            steps: Number of steps in episode
+            episode_info: Detailed episode information dict
+        """
+        # Store the training data for rendering
+        if not hasattr(self, '_training_data'):
+            self._training_data = {
+                'scores': [],
+                'losses': [],
+                'epsilons': [],
+                'steps': []
+            }
+        
+        # Add new data points
+        self._training_data['scores'].append(reward)
+        self._training_data['losses'].append(loss)
+        self._training_data['epsilons'].append(epsilon)
+        self._training_data['steps'].append(steps)
+        
+        # Keep only last 100 episodes for responsive plotting
+        if len(self._training_data['scores']) > 100:
+            for key in self._training_data:
+                self._training_data[key] = self._training_data[key][-100:]
+        
+        # Render the visualization
+        self._render_sync_mode()
+
+    def update_environment_frame(self, frame):
+        """
+        Update the environment frame for sync mode visualization.
+        
+        Args:
+            frame: RGB array from environment.render(mode='rgb_array')
+        """
+        self._current_frame = frame
+        self._render_sync_mode()
+        
+    def render_environment_state(self, env):
+        """
+        Render environment state directly (for environments without rgb_array support).
+        
+        Args:
+            env: Environment instance to render
+        """
+        # Create a temporary surface for rendering
+        if hasattr(env, 'render_grid'):
+            temp_surface = pygame.Surface((400, 400))
+            temp_rect = pygame.Rect(0, 0, 400, 400)
+            fonts = {
+                'small': pygame.font.Font(None, 16),
+                'medium': pygame.font.Font(None, 24),
+                'large': pygame.font.Font(None, 32)
+            }
+            
+            # Use the environment's render_grid method
+            env.render_grid(temp_surface, temp_rect, self.colors, fonts)
+            
+            # Convert to RGB array
+            frame = pygame.surfarray.array3d(temp_surface).swapaxes(0, 1)
+            self._current_frame = frame
+    
+    def _render_sync_mode(self):
+        """Render the visualization in sync mode."""
+        if not hasattr(self, '_current_episode_info'):
+            return
+            
+        training_data = getattr(self, '_training_data', {
+            'scores': [], 'losses': [], 'epsilons': [], 'steps': []
+        })
+        
+        # Render the visualization
+        self.render(self._current_episode_info, training_data)
+
     def _run_demo_episode(self, demo_env: Environment, agent, episode_num, training_data_ref, training_status, demo_count, is_sync=False, max_steps=20):
         """
         Common method to run a single demonstration episode.
@@ -534,21 +690,27 @@ class LiveTrainingVisualizer:
         total_reward = 0
         demo_steps = 0
         
-        # Create episode info
+        # Create base episode info (static information that doesn't change during episode)
         successful_episodes = training_status.get('successful_episodes', [])
-        episode_info = {
+
+        # Set base episode info once
+        self.update_episode_info({
             'episode': episode_num,
-            'step': 0,
-            'total_reward': 0.0,
-            'last_action': 'Starting Demo',
             'epsilon': agent.epsilon,
-            'loss': 0.0,
             'buffer_size': len(agent.replay_buffer) if hasattr(agent, 'replay_buffer') else 0,
             "successful_episodes": f"{np.sum(successful_episodes):.0f}",
             "last_50": f"{np.sum(successful_episodes[-50:]):.0f} / 50 ({np.mean(successful_episodes[-50:]) * 100:.1f}%)",
             "last_20": f"{np.sum(successful_episodes[-20:]):.0f} / 20 ({np.mean(successful_episodes[-20:]) * 100:.1f}%)",
+        })
+        
+        # Initial dynamic info
+        self.update_episode_info({
+            'step': 0,
+            'total_reward': 0.0,
+            'last_action': 'Starting Demo',
+            'loss': 0.0,
             'result': 'Demonstrating current policy...'
-        }
+        })
         
         # Get current training data for visualization
         current_training_data = None
@@ -563,15 +725,6 @@ class LiveTrainingVisualizer:
             else:
                 current_training_data = training_data_ref
         
-        # Initial render
-        # if not self.render(episode_info, current_training_data):
-        #     if is_sync:
-        #         return False
-        #     training_status['running'] = False
-        #     return False
-        
-        # time.sleep(0.5)  # Brief pause to see initial state
-        
         while demo_steps < demo_env.max_steps:
             # Agent acts greedily (no exploration)
             action = agent.act(state, training=False)
@@ -581,7 +734,7 @@ class LiveTrainingVisualizer:
             total_reward += reward
             demo_steps += 1
             
-            # Update episode info
+            # Create result text
             if done and reward > 5:
                 result_text = f"Step {demo_steps}: GOAL REACHED! (+{reward:.1f})"
             elif done:
@@ -589,7 +742,8 @@ class LiveTrainingVisualizer:
             else:
                 result_text = f"Step {demo_steps}: {demo_env.actions_names[action]}"
             
-            episode_info.update({
+            # Update only the dynamic info that changes each step
+            self.update_episode_info({
                 'step': demo_steps,
                 'total_reward': total_reward,
                 'last_action': demo_env.actions_names[action],
@@ -597,7 +751,7 @@ class LiveTrainingVisualizer:
             })
             
             # Render with visualizer
-            if not self.render(episode_info, current_training_data):
+            if not self.render(self._current_episode_info, current_training_data):
                 if is_sync:
                     return False
                 training_status['running'] = False
@@ -611,11 +765,13 @@ class LiveTrainingVisualizer:
         # Show final result
         success = total_reward > 5
         final_result = f"Demo Complete! Score: {total_reward:.2f} - {'✅ SUCCESS!' if success else '❌ Failed'}"
-        episode_info.update({'result': final_result})
+        
+        # Final update
+        self.update_episode_info({'result': final_result})
         
         # Final render - show result for a bit
         for _ in range(15):  # Show result for ~0.5 seconds
-            if not self.render(episode_info, current_training_data):
+            if not self.render(self._current_episode_info, current_training_data):
                 if is_sync:
                     return False
                 training_status['running'] = False
@@ -680,3 +836,53 @@ class LiveTrainingVisualizer:
         except pygame.error as e:
             startup_message(f"🚫 Error enforcing window size: {e}")
             return False
+    
+    def _render_environment_frame(self, frame):
+        """
+        Render an environment frame (RGB array) to the grid area.
+        
+        Args:
+            frame: RGB array from environment.render(mode='rgb_array')
+        """
+        if frame is None:
+            return
+            
+        try:
+            # Convert frame to pygame surface
+            frame_surface = pygame.surfarray.make_surface(frame.swapaxes(0, 1))
+            
+            # Scale to fit grid area while maintaining aspect ratio
+            frame_rect = frame_surface.get_rect()
+            
+            # Calculate scaling to fit within grid_rect
+            scale_x = self.grid_rect.width / frame_rect.width
+            scale_y = self.grid_rect.height / frame_rect.height
+            scale = min(scale_x, scale_y)
+            
+            new_width = int(frame_rect.width * scale)
+            new_height = int(frame_rect.height * scale)
+            
+            # Scale the surface
+            scaled_surface = pygame.transform.scale(frame_surface, (new_width, new_height))
+            
+            # Center in grid area
+            x_offset = (self.grid_rect.width - new_width) // 2
+            y_offset = (self.grid_rect.height - new_height) // 2
+            
+            blit_rect = pygame.Rect(
+                self.grid_rect.x + x_offset,
+                self.grid_rect.y + y_offset,
+                new_width,
+                new_height
+            )
+            
+            self.screen.blit(scaled_surface, blit_rect)
+            
+        except Exception as e:
+            # Fallback to black rectangle if frame rendering fails
+            pygame.draw.rect(self.screen, (0, 0, 0), self.grid_rect)
+            # Draw error text
+            font = pygame.font.Font(None, 24)
+            error_text = font.render("Frame Render Error", True, (255, 255, 255))
+            text_rect = error_text.get_rect(center=self.grid_rect.center)
+            self.screen.blit(error_text, text_rect)

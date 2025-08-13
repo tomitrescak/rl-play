@@ -537,7 +537,7 @@ class SimpleGridWorld(Environment):
         """
         
         # Positions are stored and expected as (row, col)
-        row, col = pos
+        row, col = self.current_pos
         valid_actions = []
         
         # Check each action for boundary violations
@@ -684,4 +684,181 @@ class SimpleGridWorld(Environment):
     def actions_names(self):
         # Run episode
         return ['Up', 'Right', 'Down', 'Left']
+    
+    def render(self, mode='human'):
+        """
+        Render the environment.
         
+        Args:
+            mode (str): Render mode - 'human' for pygame window, 'rgb_array' for numpy array
+            
+        Returns:
+            numpy.ndarray: RGB array if mode='rgb_array', None otherwise
+        """
+        if mode == 'rgb_array':
+            # Create a surface to render to
+            surf_size = self.size * self.cell_size
+            surface = pygame.Surface((surf_size, surf_size))
+            
+            # Fill background
+            surface.fill(self.colors['light_blue'])
+            
+            # Draw grid lines
+            for i in range(self.size + 1):
+                # Vertical lines
+                x = i * self.cell_size
+                pygame.draw.line(surface, self.colors['gray'], 
+                               (x, 0), (x, surf_size), 1)
+                # Horizontal lines
+                y = i * self.cell_size
+                pygame.draw.line(surface, self.colors['gray'], 
+                               (0, y), (surf_size, y), 1)
+            
+            # Draw visited cells (heat map)
+            max_visits = max(self.visit_count.values()) if self.visit_count else 1
+            for pos, visits in self.visit_count.items():
+                row, col = pos
+                if visits > 0:
+                    intensity = min(255, int(255 * visits / max_visits))
+                    color = (255 - intensity//2, 255 - intensity//2, 255)
+                    cell_rect = pygame.Rect(
+                        col * self.cell_size + 1,
+                        row * self.cell_size + 1,
+                        self.cell_size - 2,
+                        self.cell_size - 2
+                    )
+                    pygame.draw.rect(surface, color, cell_rect)
+            
+            # Draw obstacles
+            for obs_row, obs_col in self.obstacles:
+                cell_rect = pygame.Rect(
+                    obs_col * self.cell_size,
+                    obs_row * self.cell_size,
+                    self.cell_size,
+                    self.cell_size
+                )
+                pygame.draw.rect(surface, self.colors['red'], cell_rect)
+                
+                # Add 'X' if cell is large enough
+                if self.cell_size > 20:
+                    font = pygame.font.SysFont(None, self.cell_size // 2)
+                    x_text = font.render('X', True, self.colors['white'])
+                    text_rect = x_text.get_rect(center=cell_rect.center)
+                    surface.blit(x_text, text_rect)
+            
+            # Draw goal
+            goal_row, goal_col = self.goal_pos
+            goal_rect = pygame.Rect(
+                goal_col * self.cell_size,
+                goal_row * self.cell_size,
+                self.cell_size,
+                self.cell_size
+            )
+            pygame.draw.rect(surface, self.colors['green'], goal_rect)
+            if self.cell_size > 20:
+                font = pygame.font.SysFont(None, self.cell_size // 2)
+                g_text = font.render('G', True, self.colors['white'])
+                text_rect = g_text.get_rect(center=goal_rect.center)
+                surface.blit(g_text, text_rect)
+            
+            # Draw agent
+            agent_row, agent_col = self.current_pos
+            agent_rect = pygame.Rect(
+                agent_col * self.cell_size,
+                agent_row * self.cell_size,
+                self.cell_size,
+                self.cell_size
+            )
+            pygame.draw.rect(surface, self.colors['blue'], agent_rect)
+            if self.cell_size > 20:
+                font = pygame.font.SysFont(None, self.cell_size // 2)
+                a_text = font.render('A', True, self.colors['white'])
+                text_rect = a_text.get_rect(center=agent_rect.center)
+                surface.blit(a_text, text_rect)
+            
+            # Convert surface to RGB array
+            return pygame.surfarray.array3d(surface).swapaxes(0, 1)
+        
+        elif mode == 'human':
+            # Regular pygame rendering to window
+            self.screen.fill(self.colors['light_blue'])
+            
+            # Draw grid lines
+            for i in range(self.size + 1):
+                # Vertical lines
+                x = i * self.cell_size
+                pygame.draw.line(self.screen, self.colors['gray'], 
+                               (x, 0), (x, self.window_size), 1)
+                # Horizontal lines
+                y = i * self.cell_size
+                pygame.draw.line(self.screen, self.colors['gray'], 
+                               (0, y), (self.window_size, y), 1)
+            
+            # Draw visited cells (heat map)
+            max_visits = max(self.visit_count.values()) if self.visit_count else 1
+            for pos, visits in self.visit_count.items():
+                row, col = pos
+                if visits > 0:
+                    intensity = min(255, int(255 * visits / max_visits))
+                    color = (255 - intensity//2, 255 - intensity//2, 255)
+                    cell_rect = pygame.Rect(
+                        col * self.cell_size + 1,
+                        row * self.cell_size + 1,
+                        self.cell_size - 2,
+                        self.cell_size - 2
+                    )
+                    pygame.draw.rect(self.screen, color, cell_rect)
+            
+            # Draw obstacles
+            for obs_row, obs_col in self.obstacles:
+                cell_rect = pygame.Rect(
+                    obs_col * self.cell_size,
+                    obs_row * self.cell_size,
+                    self.cell_size,
+                    self.cell_size
+                )
+                pygame.draw.rect(self.screen, self.colors['red'], cell_rect)
+                
+                # Add 'X' if cell is large enough
+                if self.cell_size > 20:
+                    font = pygame.font.SysFont(None, self.cell_size // 2)
+                    x_text = font.render('X', True, self.colors['white'])
+                    text_rect = x_text.get_rect(center=cell_rect.center)
+                    self.screen.blit(x_text, text_rect)
+            
+            # Draw goal
+            goal_row, goal_col = self.goal_pos
+            goal_rect = pygame.Rect(
+                goal_col * self.cell_size,
+                goal_row * self.cell_size,
+                self.cell_size,
+                self.cell_size
+            )
+            pygame.draw.rect(self.screen, self.colors['green'], goal_rect)
+            if self.cell_size > 20:
+                font = pygame.font.SysFont(None, self.cell_size // 2)
+                g_text = font.render('G', True, self.colors['white'])
+                text_rect = g_text.get_rect(center=goal_rect.center)
+                self.screen.blit(g_text, text_rect)
+            
+            # Draw agent
+            agent_row, agent_col = self.current_pos
+            agent_rect = pygame.Rect(
+                agent_col * self.cell_size,
+                agent_row * self.cell_size,
+                self.cell_size,
+                self.cell_size
+            )
+            pygame.draw.rect(self.screen, self.colors['blue'], agent_rect)
+            if self.cell_size > 20:
+                font = pygame.font.SysFont(None, self.cell_size // 2)
+                a_text = font.render('A', True, self.colors['white'])
+                text_rect = a_text.get_rect(center=agent_rect.center)
+                self.screen.blit(a_text, text_rect)
+            
+            pygame.display.flip()
+            self.clock.tick(30)  # 30 FPS
+            return None
+        else:
+            return None
+

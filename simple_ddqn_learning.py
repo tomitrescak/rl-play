@@ -56,7 +56,6 @@ def create_environment(env_name: str = "simple_grid_world"):
 
 # Import live visualizer
 from visualization.live_visualizer import LiveTrainingVisualizer
-from visualization.live_plots import LivePlots
 
 # Import console dashboard
 from utils import init_dashboard, startup_message, training_stats, episode_message, start_dashboard, stop_dashboard, run_dashboard_with_worker
@@ -107,53 +106,16 @@ def configure_simple_gpu():
 # Configure GPU at startup
 GPU_ENABLED = configure_simple_gpu()
 
-class Visualiser:
-    """Base class for visualizers."""
-    
-    def __init__(self):
-        # 2) Init your pygame window (any size you like)
-        pygame.init()
-        self.W = 900
-        self.H = 600
-        self.clock = pygame.time.Clock()
-        self.screen = pygame.display.set_mode((self.W, self.H))
-    
-    def render(self, frame, reward, env):
-        # convert ndarray -> pygame.Surface
-        # make_surface expects (W, H, 3) so swap axes
-        surf = pygame.surfarray.make_surface(np.transpose(frame, (1, 0, 2)))
 
-        # optionally scale to fit a region in your UI
-        preview_w = int(self.W * 0.6)
-        preview_h = int(self.H * 0.8)
-        surf = pygame.transform.smoothscale(surf, (preview_w, preview_h))
-
-        # --- draw your own UI ---
-        self.screen.fill((20, 20, 20))
-        self.screen.blit(surf, (20, 20))  # place the env preview
-
-        # simple text HUD
-        font = pygame.font.SysFont(None, 24)
-        hud = font.render(f"reward: {reward:.3f}", True, (200, 200, 200))
-        self.screen.blit(hud, (20, 20 + preview_h + 10))
-
-        pygame.display.flip()
-
-        # respect env's suggested FPS if available; else choose one
-        fps = env.env.metadata.get("render_fps", 30)
-        self.clock.tick(fps)
-
-
-def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True, enable_live_plots=True, 
-                     save_frequency=50, save_name="ddqn_model", env_factory:Callable[[], Environment]|None=None) -> Tuple[DDQNAgent, List[float], List[float], Optional[LivePlots]]:
+def train_ddqn_agent(episodes=500, render_frequency=1, demo_mode='sync', 
+                     save_frequency=50, save_name="ddqn_model", env_factory:Callable[[], Environment]|None=None) -> Tuple[DDQNAgent, List[float], List[float]]:
     """
-    Train a DDQN agent on the specified environment with optional parallel demonstration and live plots.
+    Train a DDQN agent on the specified environment with configurable visualization modes.
     
     Args:
         episodes (int): Maximum number of episodes to train for
         render_frequency (int): How often to render the environment
-        enable_parallel_demo (bool): Whether to run parallel demonstrations during training
-        enable_live_plots (bool): Whether to show live training plots (only in background demo thread)
+        demo_mode (str): Visualization mode - 'none', 'async', or 'sync'
         save_frequency (int): How often to save the model (every N episodes, 0 to disable)
         save_name (str): Base name for saved model files
         env_factory (callable): Factory function to create environment instances
@@ -163,17 +125,15 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     """
     startup_message("🚀 Starting DDQN Training!")
     startup_message(f"📊 Max Episodes: {episodes}")
-    startup_message(f"🎬 Parallel Demo: {'Enabled' if enable_parallel_demo else 'Disabled'}")
-    startup_message(f"📈 Live Plots: {'Enabled in background demo' if enable_live_plots and enable_parallel_demo else 'Disabled'}")
+    startup_message(f"🎬 Demo Mode: {demo_mode}")
+    startup_message(f"📈 Live Plots: Always enabled in pygame window")
     startup_message(f"💾 Model Saving: {'Every ' + str(save_frequency) + ' episodes' if save_frequency > 0 else 'Disabled'}")
     if save_frequency > 0:
         startup_message(f"📁 Save Name: {save_name}")
     startup_message("="*30)
 
     # Create environment and agent
-    
     train_env: Environment = env_factory(is_demo=False, render_mode="rgb_array")
-    human_env = env_factory(is_demo=True, render_mode="rgb_array")  # For rendering in parallel demo
 
     # Get environment attributes with fallbacks for gymnasium environments
     target_success_rate = getattr(train_env, 'target_success_rate', 0.95)  # Default target success rate
@@ -201,36 +161,36 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
     total_steps = 0
     successful_episodes = np.zeros(50).tolist()
     
-    # Setup for parallel demonstration and live plots
-    demo_thread = None
-    live_plots: LivePlots | None = None
-
-    # Initialize live plots if enabled
-    if enable_live_plots:
-        try:
-            live_plots = LivePlots(max_points=500)
-            startup_message("📈 Live plots started in separate process!")
-        except Exception as e:
-            startup_message(f"⚠️ Could not start live plots: {e}")
-            live_plots = None
-
-    if enable_parallel_demo:
-        # Shared references for the demo thread
+    # Setup visualization based on demo mode
+    visualizer = None
+    if demo_mode == 'async':
+        # Shared references for the async demo thread
         agent_ref = {'agent': agent, 'episode': 0}
         training_status = {'running': True, 'successful_episodes': successful_episodes}
         
-        # Create pygame-based visualizer for demonstrations (separate from live plots)
+        # Create pygame-based visualizer for async demonstrations
         try:
             visualizer = LiveTrainingVisualizer(
                 num_graphs=4, 
                 grid_size=getattr(train_env, 'size', 10),
             )
             visualizer.start_async_demo_thread(
-                lambda: env_factory(is_demo=True), agent_ref, training_status, None  # No training data for demo
+                lambda: env_factory(is_demo=True, render_mode='rgb_array'), agent_ref, training_status, None
             )
             startup_message("🎬 Live visualization with async demonstration started!")
         except Exception as e:
             startup_message(f"⚠️ Could not start live visualization: {e}")
+    elif demo_mode == 'sync':
+        # Create visualizer for sync mode (updated in main loop)
+        try:
+            visualizer = LiveTrainingVisualizer(
+                num_graphs=4, 
+                grid_size=getattr(train_env, 'size', 10),
+            )
+            startup_message("🎬 Live visualization in sync mode started!")
+        except Exception as e:
+            startup_message(f"⚠️ Could not start live visualization: {e}")
+            visualizer = None
 
     def save():
         try:
@@ -246,7 +206,7 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         except Exception as e:
             startup_message(f"⚠️ Failed to save final model: {e}")
     
-    vis = Visualiser()
+    # vis = Visualiser()
 
     # Training loop with multiple stopping conditions
     start_time = time.time()
@@ -257,19 +217,28 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         episode_losses = []
 
         render_this_episode = (episode % render_frequency == 0)
-        env = human_env if render_this_episode else train_env
+        
+        # For sync mode, always use training environment; for rendering, we'll get frames
+        env = train_env
         state = env.reset()
         
         # Track action counts for entropy per-episode
         action_counts: Dict[int, int] = {0: 0, 1: 0, 2: 0, 3: 0}
         
         # Episode loop (normal training without visualization)
-
         found_target = False
+        last_action = None  # Track last action for episode info
+
+        base_episode_info = {
+            'episode': episode,
+            'buffer_size': len(agent.replay_buffer) if hasattr(agent, 'replay_buffer') else 0
+        }
+        visualizer.update_episode_info(base_episode_info)
 
         while True:
             # Agent selects action
             action = agent.act(state, training=True)
+            last_action = action  # Store for episode info
             action_counts[action] = action_counts.get(action, 0) + 1
             
             # Environment responds
@@ -293,10 +262,25 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
             # Check if episode is done
             found_target = info.get("success", False)
 
-            if render_this_episode:
-                frame = env.render(mode="rgb_array")
-                vis.render(frame, total_reward, env)
-
+            # Update visualization in sync mode with real-time step info (no plots during episode)
+            if demo_mode == 'sync' and render_this_episode and visualizer:
+               
+                # Update environment frame
+                if hasattr(env, 'render') and callable(env.render):
+                    frame = env.render(mode='rgb_array')
+                    if frame is not None:
+                        # Update only dynamic info that changes each step and render
+                        visualizer.update_episode_info({
+                            'step': episode_steps,
+                            'total_reward': total_reward,
+                            'last_action': env.actions_names[last_action] if hasattr(env, 'actions_names') and last_action is not None else 'N/A',
+                            'loss': reward,  # Show current step reward
+                            'result': f"Step {episode_steps}: {env.actions_names[last_action] if hasattr(env, 'actions_names') and last_action is not None else 'Action'}  $ {reward:.1f}"
+                        })
+                        visualizer.update_environment_frame(frame)
+                else:
+                    # For SimpleGridWorld, create a frame from render_grid
+                    visualizer.render_environment_state(env)
             if done:
                 break
             
@@ -319,19 +303,22 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
         # Adaptive epsilon update (replaces unconditional on-success decay)
         agent.update_epsilon_adaptive(episode_reward=total_reward, action_counts=action_counts, success=found_target)
         
-        # Update live plots (if enabled)
-        if enable_live_plots and live_plots:
+        # Update live plots in visualizer (for sync mode) or shared references (for async mode)
+        if demo_mode == 'sync' and visualizer:
+            # NOW update plots with final episode data (plots only updated at episode end)
             avg_loss = np.mean(episode_losses) if episode_losses else 0
-            live_plots.update(
-                episode=episode,
-                reward=total_reward,
-                loss=avg_loss,
-                epsilon=agent.epsilon,
-                steps=episode_steps
-            )
+            visualizer.update_episode_info({
+                'epsilon': agent.epsilon,
+                'buffer_size': len(agent.replay_buffer) if hasattr(agent, 'replay_buffer') else 0,
+                'successful_episodes': f"{np.sum(successful_episodes):.0f}",
+                'last_50': f"{np.sum(successful_episodes[-50:]):.0f} / 50 ({np.mean(successful_episodes[-50:]) * 100:.1f}%)",
+                'last_20': f"{np.sum(successful_episodes[-20:]):.0f} / 20 ({np.mean(successful_episodes[-20:]) * 100:.1f}%)",
+                'result': f"Episode {episode} Complete: Score {total_reward:.2f} in {episode_steps} steps - {'✅ SUCCESS!' if found_target else '❌ Failed'}"
+            })
+            visualizer.update_plots(total_reward, avg_loss, agent.epsilon, episode_steps)
         
-        # Update references for parallel demonstration
-        if enable_parallel_demo:
+        elif demo_mode == 'async':
+            # Update references for parallel demonstration
             agent_ref['episode'] = episode
             training_status['successful_episodes'] = successful_episodes
 
@@ -387,11 +374,14 @@ def train_ddqn_agent(episodes=500, render_frequency=1, enable_parallel_demo=True
        startup_message(f"💾 Saving Final Model")
        save()
     
-    # Clean up live plots
-    if live_plots:
-        live_plots.close()
+    # Clean up visualizer
+    if visualizer:
+        try:
+            visualizer.close()
+        except Exception as e:
+            startup_message(f"⚠️ Error closing visualizer: {e}")
     
-    return agent, scores, losses, live_plots
+    return agent, scores, losses
 
 
 
@@ -431,10 +421,8 @@ def main():
                        help='Base name for saved model files (default: ddqn_model)')
     parser.add_argument('--render-frequency', type=int, default=2,
                        help='Show progress every N episodes (default: 10)')
-    parser.add_argument('--disable-demo', action='store_true', default=True,
-                       help='Disable parallel demonstration during training')
-    parser.add_argument('--disable-plots', action='store_true', default=True,
-                       help='Disable live plots during training')
+    parser.add_argument('--demo-mode', type=str, default='sync', choices=['none', 'async', 'sync'],
+                       help='Demo visualization mode: none (no visualization), async (parallel thread), sync (main thread, default)')
     parser.add_argument('--load-model', type=str, default=False,
                        help='Load a trained model from the specified path and only visualize (no training)')
     parser.add_argument('--no-dashboard', action='store_true',
@@ -484,11 +472,10 @@ def main():
             # Create environment factory
             env_factory = create_environment(args.env)
             
-            agent, scores, losses, live_plots = train_ddqn_agent(
+            agent, scores, losses = train_ddqn_agent(
                 episodes=args.episodes,
                 render_frequency=args.render_frequency,
-                enable_parallel_demo=not args.disable_demo,
-                enable_live_plots=not args.disable_plots,
+                demo_mode=args.demo_mode,
                 save_frequency=args.save_frequency,
                 save_name=args.save_name,
                 env_factory=env_factory,
@@ -506,15 +493,9 @@ def main():
 
         except KeyboardInterrupt:
             episode_message("⏹️ Training interrupted by user")
-            # Make sure to clean up live plots if interrupted
-            if 'live_plots' in locals() and live_plots:
-                live_plots.close()
         except Exception as e:
             episode_message(f"❌ An error occurred: {e}")
             traceback.print_exc()
-            # Make sure to clean up live plots if there's an error
-            if 'live_plots' in locals() and live_plots:
-                live_plots.close()
             # Re-raise to ensure the dashboard exits and we handle later if needed
             raise
 

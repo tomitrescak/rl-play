@@ -68,6 +68,36 @@ class GymEnvironment(Environment):
         return params.get("hidden_layers", [128, 64])
     
     @property
+    def actions_names(self):
+        # Get action names based on environment name
+        env_name_lower = self.env_name.lower()
+        
+        if "cartpole" in env_name_lower:
+            return ["Left", "Right"]
+        elif "mountaincar" in env_name_lower:
+            return ["Accelerate Left", "No Action", "Accelerate Right"]
+        elif "acrobot" in env_name_lower:
+            return ["Negative Torque", "No Torque", "Positive Torque"]
+        elif "lunarlander" in env_name_lower:
+            return ["Do Nothing", "Fire Left Engine", "Fire Main Engine", "Fire Right Engine"]
+        elif "taxi" in env_name_lower:
+            return ["South", "North", "East", "West", "Pickup", "Dropoff"]
+        elif "frozenlake" in env_name_lower:
+            return ["Left", "Down", "Right", "Up"]
+        elif "cliffwalking" in env_name_lower:
+            return ["Up", "Right", "Down", "Left"]
+        elif "blackjack" in env_name_lower:
+            return ["Stick", "Hit"]
+        elif "pendulum" in env_name_lower:
+            return [f"Torque {i}" for i in range(self.action_space_size)]
+        elif "bipedalwalker" in env_name_lower:
+            return [f"Joint {i}" for i in range(self.action_space_size)]
+        elif "carracing" in env_name_lower:
+            return ["Steer", "Gas", "Brake"]
+        else:
+            return [f"Action {i}" for i in range(self.action_space_size)]
+    
+    @property
     def network_type(self):
         """Get the type of neural network used by the agent."""
         return params.get("network_type", "dense")
